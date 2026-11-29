@@ -78,7 +78,13 @@ func (sign *Signature) Whois(ctx context.Context, req *fasthttp.RequestCtx) (Per
 		Width:           0,
 		Height:          0,
 		Extensions:      nil,
+		ClientHints:     ClientHintsFromHeaders(&req.Request.Header),
 	}
+
+	// Ask the browser for high-entropy client hints on later requests.
+	// Browsers ignore it where it does not apply (third-party iframes
+	// without a Permissions-Policy delegation).
+	req.Response.Header.Set("Accept-CH", AcceptCHValue)
 
 	person, err := sign.Identify(ctx, request, "")
 	if geo := personGeo(person); geo != nil {

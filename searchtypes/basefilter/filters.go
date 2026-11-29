@@ -9,6 +9,7 @@ import (
 	"github.com/demdxx/gocast/v2"
 	"github.com/demdxx/langlib"
 	"github.com/geniusrabbit/gosql/v2"
+	"github.com/geniusrabbit/udetect"
 
 	"github.com/geniusrabbit/adcorelib/geo"
 )
@@ -129,6 +130,40 @@ func StringArrayFilter(arr gosql.NullableStringArray) (gosql.StringArray, bool) 
 		executed = true
 	}
 	return narr, executed
+}
+
+// deviceTypeEquivalents lists, for a targeted device type, the other types a
+// request may report for the same kind of device. OpenRTB/AdCOM define
+// 1 = "mobile/tablet (general)", 4 = phone, 5 = tablet, and 6 = "connected
+// device" as a superset of connected TV (3) and set-top box (7). The UA
+// detector reports phones as 1, while RTB supply usually sends 4.
+var deviceTypeEquivalents = map[uint64][]uint64{
+	uint64(udetect.DeviceTypeMobile):    {uint64(udetect.DeviceTypePhone), uint64(udetect.DeviceTypeTablet)},
+	uint64(udetect.DeviceTypePhone):     {uint64(udetect.DeviceTypeMobile)},
+	uint64(udetect.DeviceTypeConnected): {uint64(udetect.DeviceTypeTV), uint64(udetect.DeviceTypeSetTopBox)},
+}
+
+// expandDeviceTypes returns a deduplicated copy of arr with the equivalent
+// device types from [deviceTypeEquivalents] added. The result is not sorted.
+func expandDeviceTypes(arr []uint64) gosql.NullableOrderedNumberArray[uint64] {
+	if len(arr) == 0 {
+		return nil
+	}
+	res := make(gosql.NullableOrderedNumberArray[uint64], 0, len(arr)+2)
+	seen := make(map[uint64]struct{}, len(arr)+2)
+	add := func(v uint64) {
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			res = append(res, v)
+		}
+	}
+	for _, v := range arr {
+		add(v)
+		for _, eq := range deviceTypeEquivalents[v] {
+			add(eq)
+		}
+	}
+	return res
 }
 
 func countryCodesToIDs(arr gosql.NullableStringArray) gosql.NullableOrderedNumberArray[uint64] {
