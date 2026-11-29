@@ -139,8 +139,10 @@ func isBotUA(ua string) bool {
 		return false
 	}
 	// Lower-case into a stack buffer: no allocation for usual UA lengths
-	var buf [512]byte
-	l := ua
+	var (
+		buf [512]byte
+		l   string
+	)
 	if len(ua) <= len(buf) {
 		b := buf[:len(ua)]
 		for i := 0; i < len(ua); i++ {

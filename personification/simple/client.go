@@ -209,10 +209,6 @@ func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version
 	return "", "", 0, 0, false
 }
 
-func (s *SimpleClient) osGet(name, version string) (rootID, versionID uint) {
-	return s.snapshot().oss.lookup(name, version)
-}
-
 // lookup finds the family by name through the index.
 func (idx catalogIndex) lookup(name, version string) (rootID, versionID uint) {
 	if name == "" {

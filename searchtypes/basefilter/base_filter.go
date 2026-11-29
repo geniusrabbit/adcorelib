@@ -514,7 +514,8 @@ func (fl *BaseFilter) checkUintArr(v uint64, off uint64, arr gosql.NullableOrder
 func (fl *BaseFilter) checkFamily(familyID, versionID uint64, version string, off uint64, list, excluded gosql.NullableOrderedNumberArray[uint64], ranges []VersionRange) bool {
 	includeList := list.Len() > 0 && !fl.IsExcluded(off)
 	if includeList || len(ranges) > 0 {
-		if !(includeList && hierarchyIn(familyID, versionID, list)) && !rangesContain(ranges, familyID, version) {
+		inList := includeList && hierarchyIn(familyID, versionID, list)
+		if !inList && !rangesContain(ranges, familyID, version) {
 			return false
 		}
 	}
