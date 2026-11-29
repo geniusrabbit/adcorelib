@@ -98,6 +98,9 @@ type MultisourceWrapper struct {
 
 	// Metrics accessor
 	metrics Metrics
+
+	// rejectRobots drops requests flagged as bots before any source is asked
+	rejectRobots bool
 }
 
 // NewMultisourceWrapper initializes a new MultisourceWrapper with the given options
@@ -156,6 +159,9 @@ func (wrp *MultisourceWrapper) Test(request adtype.BidRequester) error { return 
 func (wrp *MultisourceWrapper) Bid(request adtype.BidRequester) (response adtype.Response) {
 	if wrp == nil {
 		return bidresponse.NewEmptyResponse(request, nil, errors.New("wrapper is nil"))
+	}
+	if wrp.rejectRobots && request.IsRobot() {
+		return bidresponse.NewEmptyResponse(request, wrp, ErrRobotRejected)
 	}
 	var (
 		count         = wrp.maxParallelRequest

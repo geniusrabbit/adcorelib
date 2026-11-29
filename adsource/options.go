@@ -43,3 +43,11 @@ func WithResponsePreprocessor(preprocessor ResponsePreprocessor) Option {
 		wrp.responsePreprocessor = preprocessor
 	}
 }
+
+// WithRejectRobots makes the wrapper answer requests flagged as bots
+// (BidRequester.IsRobot) with an empty response, without asking any source.
+func WithRejectRobots(reject bool) Option {
+	return func(wrp *MultisourceWrapper) {
+		wrp.rejectRobots = reject
+	}
+}

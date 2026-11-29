@@ -33,6 +33,7 @@ var (
 	ErrCategoriesNotAllowed          = ErrFilterError.WithMessage("categories not allowed")
 	ErrCountryIDNotAllowed           = ErrFilterError.WithMessage("country ID not allowed")
 	ErrLanguageIDNotAllowed          = ErrFilterError.WithMessage("language ID not allowed")
+	ErrEnvironmentNotAllowed         = ErrFilterError.WithMessage("environment not allowed")
 
 	// Preallocated schedule reject reasons for hot-path Test methods.
 	ErrHoursNotAllowed         = ErrFilterError.WithMessage("hours not allowed")
@@ -127,19 +128,32 @@ type BaseFilter struct {
 	Devices             gosql.NullableOrderedNumberArray[uint64]
 	OS                  gosql.NullableOrderedNumberArray[uint64]
 	Browsers            gosql.NullableOrderedNumberArray[uint64]
-	Categories          gosql.NullableOrderedNumberArray[uint64]
-	Countries           gosql.NullableOrderedNumberArray[uint64]
-	Languages           gosql.NullableOrderedNumberArray[uint64]
-	TrafficSources      gosql.NullableOrderedNumberArray[uint64]
-	Domains             gosql.StringArray
-	Apps                gosql.NullableOrderedNumberArray[uint64]
-	Zones               gosql.NullableOrderedNumberArray[uint64]
-	ExtApps             gosql.StringArray // publisher ext_app_id / site ExtID
-	ExtZones            gosql.StringArray // publisher ext_zone_id / tagid
-	Secure              int8              // SecureAny | SecureOnly | SecureExclude
-	AdBlock             int8              // AdBlockAny | AdBlockOnly | AdBlockExclude
-	PrivateBrowsing     int8              // PrivateBrowsingAny | PrivateBrowsingOnly | PrivateBrowsingExclude
-	IP                  int8              // IPAny | IPv4Only | IPv6Only
+	// ExcludedOS and ExcludedBrowsers are always exclude lists. They apply
+	// together with OS / Browsers, so a filter can include a family and
+	// exclude some of its versions at the same time.
+	ExcludedOS       gosql.NullableOrderedNumberArray[uint64]
+	ExcludedBrowsers gosql.NullableOrderedNumberArray[uint64]
+	// OSVersionRanges and BrowserVersionRanges include versions of a family
+	// ("Android >= 12"). They add to the OS / Browsers include list: a request
+	// passes when it matches the list or any range.
+	OSVersionRanges      []VersionRange
+	BrowserVersionRanges []VersionRange
+	// Environments is the allowed set (0 = any); ExcludedEnvironments is rejected.
+	Environments         Environment
+	ExcludedEnvironments Environment
+	Categories           gosql.NullableOrderedNumberArray[uint64]
+	Countries            gosql.NullableOrderedNumberArray[uint64]
+	Languages            gosql.NullableOrderedNumberArray[uint64]
+	TrafficSources       gosql.NullableOrderedNumberArray[uint64]
+	Domains              gosql.StringArray
+	Apps                 gosql.NullableOrderedNumberArray[uint64]
+	Zones                gosql.NullableOrderedNumberArray[uint64]
+	ExtApps              gosql.StringArray // publisher ext_app_id / site ExtID
+	ExtZones             gosql.StringArray // publisher ext_zone_id / tagid
+	Secure               int8              // SecureAny | SecureOnly | SecureExclude
+	AdBlock              int8              // AdBlockAny | AdBlockOnly | AdBlockExclude
+	PrivateBrowsing      int8              // PrivateBrowsingAny | PrivateBrowsingOnly | PrivateBrowsingExclude
+	IP                   int8              // IPAny | IPv4Only | IPv6Only
 }
 
 // ---------------------------------------------------------------------------
@@ -160,8 +174,10 @@ func (fl *BaseFilter) SetInterstitialFormats(arr []string) {
 }
 
 // SetDeviceTypes sets the device-type filter. include=false marks the list as exclude.
+// The list is expanded with equivalent types (see [expandDeviceTypes]), so
+// "mobile" also covers phones and tablets reported by OpenRTB.
 func (fl *BaseFilter) SetDeviceTypes(arr []uint64, include bool) {
-	fl.DeviceTypes = gosql.NullableOrderedNumberArray[uint64](arr).Sort()
+	fl.DeviceTypes = expandDeviceTypes(arr).Sort()
 	fl.setExcluded(FieldDeviceTypes, !include)
 }
 
@@ -181,6 +197,33 @@ func (fl *BaseFilter) SetOS(arr []uint64, include bool) {
 func (fl *BaseFilter) SetBrowsers(arr []uint64, include bool) {
 	fl.Browsers = gosql.NullableOrderedNumberArray[uint64](arr).Sort()
 	fl.setExcluded(FieldBrowsers, !include)
+}
+
+// SetOSVersionRanges sets the OS version ranges (see [BaseFilter.OSVersionRanges]).
+func (fl *BaseFilter) SetOSVersionRanges(ranges []VersionRange) {
+	fl.OSVersionRanges = ranges
+}
+
+// SetBrowserVersionRanges sets the browser version ranges.
+func (fl *BaseFilter) SetBrowserVersionRanges(ranges []VersionRange) {
+	fl.BrowserVersionRanges = ranges
+}
+
+// SetEnvironments sets the allowed and the rejected environments. 0 is no constraint.
+func (fl *BaseFilter) SetEnvironments(include, exclude Environment) {
+	fl.Environments, fl.ExcludedEnvironments = include, exclude
+}
+
+// SetExcludedOS sets an OS exclude list that applies on top of OS.
+// A request is rejected when its OS family or version ID is in the list.
+func (fl *BaseFilter) SetExcludedOS(arr []uint64) {
+	fl.ExcludedOS = gosql.NullableOrderedNumberArray[uint64](arr).Sort()
+}
+
+// SetExcludedBrowsers sets a browser exclude list that applies on top of Browsers.
+// A request is rejected when its browser family or version ID is in the list.
+func (fl *BaseFilter) SetExcludedBrowsers(arr []uint64) {
+	fl.ExcludedBrowsers = gosql.NullableOrderedNumberArray[uint64](arr).Sort()
 }
 
 // SetCategories sets the IAB content-category filter. include=false marks the list as exclude.
@@ -283,7 +326,8 @@ func (fl BaseFilter) IsExcluded(field FilterField) bool {
 // Checks are applied in order: format → tristate flags (secure, adblock,
 // private browsing, IP version) → source identifiers (traffic source, zone,
 // app, domain) → device / OS / browser / geo / language.
-// Any single failing check short-circuits and returns a preallocated sentinel error.
+// Any single failing check short-circuits and returns a preallocated sentinel
+// error. Debug requests (IsDebug) get a detailed message instead, which allocates.
 func (fl *BaseFilter) Test(t types.TargetPointer) error {
 	formatList := t.Formats().List()
 	// Select the active format allowlist: InterstitialFormats takes precedence
@@ -371,28 +415,42 @@ func (fl *BaseFilter) Test(t types.TargetPointer) error {
 	// ===========================================================================
 
 	if !fl.checkUintArr(uint64(t.DeviceInfo().DeviceType), FieldDeviceTypes, fl.DeviceTypes) {
-		return ErrDeviceTypeNotAllowed.WithMessageFmt("Device type %d not allowed, allowed: %v", t.DeviceInfo().DeviceType, fl.DeviceTypes)
+		if t.IsDebug() {
+			return ErrDeviceTypeNotAllowed.WithMessageFmt("Device type %d not allowed, allowed: %v", t.DeviceInfo().DeviceType, fl.DeviceTypes)
+		}
+		return ErrDeviceTypeNotAllowed
 	}
 
-	if !fl.checkUintArr(uint64(t.DeviceInfo().ID), FieldDevices, fl.Devices) {
-		return ErrDeviceIDNotAllowed
-	}
-
-	if fl.OS.Len() > 0 {
-		os := t.OSInfo()
-		if !fl.checkUintArr(uint64(os.ID), FieldOS, fl.OS) {
-			if os.VersionID == 0 || !fl.checkUintArr(uint64(os.VersionID), FieldOS, fl.OS) {
-				return ErrOSIDNotAllowed
-			}
+	if fl.Devices.Len() > 0 {
+		// A series (iPhone) covers its models (iPhone 13): match like OS versions
+		dev := t.DeviceInfo()
+		series, model := uint64(dev.ID), uint64(0)
+		if dev.SeriesID != 0 {
+			series, model = uint64(dev.SeriesID), uint64(dev.ID)
+		}
+		if !fl.checkFamily(series, model, "", FieldDevices, fl.Devices, nil, nil) {
+			return ErrDeviceIDNotAllowed
 		}
 	}
 
-	if fl.Browsers.Len() > 0 {
+	if fl.OS.Len() > 0 || fl.ExcludedOS.Len() > 0 || len(fl.OSVersionRanges) > 0 {
+		os := t.OSInfo()
+		if !fl.checkFamily(uint64(os.ID), uint64(os.VersionID), os.Version, FieldOS, fl.OS, fl.ExcludedOS, fl.OSVersionRanges) {
+			return ErrOSIDNotAllowed
+		}
+	}
+
+	if fl.Browsers.Len() > 0 || fl.ExcludedBrowsers.Len() > 0 || len(fl.BrowserVersionRanges) > 0 {
 		brw := t.BrowserInfo()
-		if !fl.checkUintArr(brw.ID, FieldBrowsers, fl.Browsers) {
-			if brw.VersionID == 0 || !fl.checkUintArr(brw.VersionID, FieldBrowsers, fl.Browsers) {
-				return ErrBrowserIDNotAllowed
-			}
+		if !fl.checkFamily(brw.ID, brw.VersionID, brw.Version, FieldBrowsers, fl.Browsers, fl.ExcludedBrowsers, fl.BrowserVersionRanges) {
+			return ErrBrowserIDNotAllowed
+		}
+	}
+
+	if fl.Environments != 0 || fl.ExcludedEnvironments != 0 {
+		env := RequestEnvironment(t)
+		if (fl.Environments != 0 && fl.Environments&env == 0) || fl.ExcludedEnvironments&env != 0 {
+			return ErrEnvironmentNotAllowed
 		}
 	}
 
@@ -401,11 +459,17 @@ func (fl *BaseFilter) Test(t types.TargetPointer) error {
 	}
 
 	if !fl.checkUintArr(t.GeoInfo().CountryID(), FieldCountries, fl.Countries) {
-		return ErrCountryIDNotAllowed.WithMessageFmt("Country [%s] ID %d", t.GeoInfo().Country.ISO2(), t.GeoInfo().CountryID())
+		if t.IsDebug() {
+			return ErrCountryIDNotAllowed.WithMessageFmt("Country [%s] ID %d", t.GeoInfo().Country.ISO2(), t.GeoInfo().CountryID())
+		}
+		return ErrCountryIDNotAllowed
 	}
 
 	if !fl.checkUintArr(t.LanguageID(), FieldLanguages, fl.Languages) {
-		return ErrLanguageIDNotAllowed.WithMessageFmt("Lng %d", t.LanguageID())
+		if t.IsDebug() {
+			return ErrLanguageIDNotAllowed.WithMessageFmt("Lng %d", t.LanguageID())
+		}
+		return ErrLanguageIDNotAllowed
 	}
 
 	return nil
@@ -440,6 +504,31 @@ func (fl *BaseFilter) checkUintArr(v uint64, off uint64, arr gosql.NullableOrder
 	return arr.Len() == 0 || (arr.IndexOf(v) >= 0) == !fl.IsExcluded(off)
 }
 
+// checkFamily checks a family/version pair (OS, browser, device series)
+// against list, whose polarity is stored at bit off, the always-exclude list
+// excluded and the include ranges. A value "is in" a list when its family ID
+// or its non-zero version ID is listed:
+//   - include: with an include list or ranges, pass when the value is in the
+//     list or the version string is in a range of its family;
+//   - exclude (either form): reject when the value is listed.
+func (fl *BaseFilter) checkFamily(familyID, versionID uint64, version string, off uint64, list, excluded gosql.NullableOrderedNumberArray[uint64], ranges []VersionRange) bool {
+	includeList := list.Len() > 0 && !fl.IsExcluded(off)
+	if includeList || len(ranges) > 0 {
+		inList := includeList && hierarchyIn(familyID, versionID, list)
+		if !inList && !rangesContain(ranges, familyID, version) {
+			return false
+		}
+	}
+	if list.Len() > 0 && !includeList && hierarchyIn(familyID, versionID, list) {
+		return false
+	}
+	return excluded.Len() == 0 || !hierarchyIn(familyID, versionID, excluded)
+}
+
+func hierarchyIn(familyID, versionID uint64, arr gosql.NullableOrderedNumberArray[uint64]) bool {
+	return arr.IndexOf(familyID) >= 0 || (versionID != 0 && arr.IndexOf(versionID) >= 0)
+}
+
 // multyCheckUintArr is like checkUintArr but accepts a slice of values and
 // passes when at least one of them satisfies the filter (OneOf semantics).
 //
@@ -465,6 +554,11 @@ func (fl *BaseFilter) Reset() {
 	fl.Devices = fl.Devices[:0]
 	fl.OS = fl.OS[:0]
 	fl.Browsers = fl.Browsers[:0]
+	fl.ExcludedOS = fl.ExcludedOS[:0]
+	fl.ExcludedBrowsers = fl.ExcludedBrowsers[:0]
+	fl.OSVersionRanges = fl.OSVersionRanges[:0]
+	fl.BrowserVersionRanges = fl.BrowserVersionRanges[:0]
+	fl.Environments, fl.ExcludedEnvironments = 0, 0
 	fl.Categories = fl.Categories[:0]
 	fl.Countries = fl.Countries[:0]
 	fl.Languages = fl.Languages[:0]

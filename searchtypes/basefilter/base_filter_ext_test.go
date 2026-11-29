@@ -125,6 +125,7 @@ type stubTarget struct {
 	sourceID uint64
 	os       *types.OSInfo
 	browser  *types.BrowserInfo
+	device   *types.DeviceInfo
 }
 
 type emptyFormats struct{}
@@ -133,18 +134,23 @@ func (emptyFormats) List() []*types.Format                   { return nil }
 func (emptyFormats) Bitset() *searchtypes.NumberBitset[uint] { return nil }
 func (emptyFormats) TypeMask() types.FormatTypeBitset        { return 0 }
 
-func (s stubTarget) Formats() types.BidFormater  { return emptyFormats{} }
-func (stubTarget) Size() (int, int)              { return 0, 0 }
-func (stubTarget) IsDebug() bool                 { return false }
-func (stubTarget) IsSecure() bool                { return false }
-func (stubTarget) IsAdBlock() bool               { return false }
-func (stubTarget) IsPrivateBrowsing() bool       { return false }
-func (stubTarget) IsRobot() bool                 { return false }
-func (stubTarget) IsProxy() bool                 { return false }
-func (stubTarget) IsIPv6() bool                  { return false }
-func (stubTarget) IsInterstitial() bool          { return false }
-func (stubTarget) IsPush() bool                  { return false }
-func (stubTarget) DeviceInfo() *types.DeviceInfo { return &types.DeviceInfo{} }
+func (s stubTarget) Formats() types.BidFormater { return emptyFormats{} }
+func (stubTarget) Size() (int, int)             { return 0, 0 }
+func (stubTarget) IsDebug() bool                { return false }
+func (stubTarget) IsSecure() bool               { return false }
+func (stubTarget) IsAdBlock() bool              { return false }
+func (stubTarget) IsPrivateBrowsing() bool      { return false }
+func (stubTarget) IsRobot() bool                { return false }
+func (stubTarget) IsProxy() bool                { return false }
+func (stubTarget) IsIPv6() bool                 { return false }
+func (stubTarget) IsInterstitial() bool         { return false }
+func (stubTarget) IsPush() bool                 { return false }
+func (s stubTarget) DeviceInfo() *types.DeviceInfo {
+	if s.device == nil {
+		return &types.DeviceInfo{}
+	}
+	return s.device
+}
 func (s stubTarget) BrowserInfo() *types.BrowserInfo {
 	if s.browser == nil {
 		return &types.BrowserInfo{}
