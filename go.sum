@@ -63,8 +63,8 @@ github.com/geniusrabbit/hourstable v1.0.0 h1:EUCWRTUaL5w4UdT5JbWQuAojClxoJ8iWMjo
 github.com/geniusrabbit/hourstable v1.0.0/go.mod h1:+48Ixd29rHlMofwXJzuMgtOUs9QwTOMykFs2fDgujak=
 github.com/geniusrabbit/notificationcenter/v2 v2.5.0 h1:n51meoNN5WW8VnWXF+gdwQxJSiWkKKcnRSrcnuAPgF0=
 github.com/geniusrabbit/notificationcenter/v2 v2.5.0/go.mod h1:hBoJzRKoytMCLX+VnbRXJlkWuNwb4WLRbSc5iUCgDGQ=
-github.com/geniusrabbit/udetect v0.1.1-0.20261129142035-1286639cf384 h1:yKRXGcqnhUdeBpAQj9HeugmhqU1mw1zu+LyucBDseBM=
-github.com/geniusrabbit/udetect v0.1.1-0.20261129142035-1286639cf384/go.mod h1:+eZD90fHdoPpwLzwC5/eb5vVjmRH1ERK86mGiPqwLA4=
+github.com/geniusrabbit/udetect v0.1.1-0.20261129143042-17e91da2a95e h1:2OzCPxeYfEqrPAnwLhYGpBRN0LP+Nk+MyNEhCgSaJCo=
+github.com/geniusrabbit/udetect v0.1.1-0.20261129143042-17e91da2a95e/go.mod h1:+eZD90fHdoPpwLzwC5/eb5vVjmRH1ERK86mGiPqwLA4=
 github.com/gobwas/httphead v0.1.0/go.mod h1:O/RXo79gxV8G+RqlR/otEwx4Q36zl9rqC5u12GKvMCM=
 github.com/gobwas/pool v0.2.1/go.mod h1:q8bcK0KcYlCgd9e7WYLm9LpyS+YeLd8JVDW6WezmKEw=
 github.com/gobwas/ws v1.2.1/go.mod h1:hRKAFb8wOxFROYNsT1bqfWnhX+b5MFeJM9r2ZSwg/KY=
