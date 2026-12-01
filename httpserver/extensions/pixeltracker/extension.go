@@ -64,7 +64,11 @@ func (ext *Extension[EventT]) InitRouter(ctx context.Context, router *router.Rou
 		ext.handlerWrapper.Metrics("traking.pixel.js", ext.eventSimpleHandler("js")))
 	// Direct pixel: registers the event and redirects to `u` (see PixelGenerator.EventDirect)
 	router.GET(DirectPixelPath,
-		ext.handlerWrapper.Metrics("traking.pixel.direct", ext.eventDirectHandler()))
+		ext.handlerWrapper.Metrics("traking.pixel.direct", ext.eventDirectHandler(true)))
+	// HEAD probes (image checks by push networks and proxies) get the same
+	// redirect but record no event, so they are not counted as views.
+	router.HEAD(DirectPixelPath,
+		ext.handlerWrapper.Metrics("traking.pixel.direct.head", ext.eventDirectHandler(false)))
 }
 
 // DirectPixelPath is the route of the redirecting pixel built by PixelGenerator.EventDirect.
@@ -74,7 +78,8 @@ const DirectPixelPath = "/go/m"
 // The redirect happens even when the event cannot be unpacked or sent, so the
 // visitor still gets the target (an image, for example). A missing or
 // non-http(s) `u`, or a host outside WithDirectHosts, is HTTP 400.
-func (ext *Extension[EventT]) eventDirectHandler() httphandler.ExtHTTPHandler {
+// With record false (HEAD) the event is not sent.
+func (ext *Extension[EventT]) eventDirectHandler(record bool) httphandler.ExtHTTPHandler {
 	const name = "direct"
 	return func(ctx context.Context, rctx *fasthttp.RequestCtx) {
 		span, _ := gtracing.StartSpanFromFastContext(rctx, "postback.event."+name)
@@ -88,7 +93,9 @@ func (ext *Extension[EventT]) eventDirectHandler() httphandler.ExtHTTPHandler {
 			return
 		}
 
-		ext.sendPixelEvent(ctx, name, rctx.QueryArgs().Peek("i"))
+		if record {
+			ext.sendPixelEvent(ctx, name, rctx.QueryArgs().Peek("i"))
+		}
 
 		rctx.Response.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		rctx.Response.Header.Set("Pragma", "no-cache")
