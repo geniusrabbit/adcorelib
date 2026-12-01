@@ -1,25 +1,29 @@
 package rand
 
-import "sync/atomic"
+import "math/rand/v2"
 
-var rnd int64
-
+// FastInt returns a non-negative pseudo-random int.
+//
+// It uses the math/rand/v2 top-level generator, which keeps its state per
+// thread (runtime ChaCha8), so concurrent callers do not contend on a shared
+// counter. Not suitable for security-sensitive values.
 func FastInt() int {
-	nVal := atomic.AddInt64(&rnd, 0x61c8864680b583eb)
-	return int(nVal >> 32)
+	return rand.Int()
 }
 
+// FastIntn returns a pseudo-random int in [0, n), or 0 if n <= 0.
 func FastIntn(n int) int {
 	if n <= 0 {
 		return 0
 	}
-	return FastInt() % n
+	return rand.IntN(n)
 }
 
+// FastPositiveIntn returns a pseudo-random int in [0, n), or 0 if n <= 0.
+//
+// Kept for compatibility; it is now the same as FastIntn. The previous
+// implementation could return values >= n (masked negative modulo), callers
+// only use it as an offset reduced modulo n.
 func FastPositiveIntn(n int) int {
-	if n <= 0 {
-		return 0
-	}
-	i := FastInt() % n
-	return int(int64(i) & 0x7fffffff)
+	return FastIntn(n)
 }
