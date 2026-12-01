@@ -3,6 +3,8 @@ package pixeltracker
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/fasthttp/router"
@@ -39,6 +41,9 @@ type Extension[EventT EventType] struct {
 
 	// Event allocator
 	eventAllocator eventgenerator.Allocator[EventT]
+
+	// directHosts limits the hosts the direct pixel may redirect to. Empty allows any http(s) host.
+	directHosts map[string]struct{}
 }
 
 // NewExtension with options
@@ -57,39 +62,92 @@ func (ext *Extension[EventT]) InitRouter(ctx context.Context, router *router.Rou
 		ext.handlerWrapper.Metrics("traking.pixel.gif", ext.eventSimpleHandler("gif")))
 	router.GET("/t/px.js",
 		ext.handlerWrapper.Metrics("traking.pixel.js", ext.eventSimpleHandler("js")))
+	// Direct pixel: registers the event and redirects to `u` (see PixelGenerator.EventDirect)
+	router.GET(DirectPixelPath,
+		ext.handlerWrapper.Metrics("traking.pixel.direct", ext.eventDirectHandler()))
+}
+
+// DirectPixelPath is the route of the redirecting pixel built by PixelGenerator.EventDirect.
+const DirectPixelPath = "/go/m"
+
+// eventDirectHandler registers the packed event from `i` and answers 302 to `u`.
+// The redirect happens even when the event cannot be unpacked or sent, so the
+// visitor still gets the target (an image, for example). A missing or
+// non-http(s) `u`, or a host outside WithDirectHosts, is HTTP 400.
+func (ext *Extension[EventT]) eventDirectHandler() httphandler.ExtHTTPHandler {
+	const name = "direct"
+	return func(ctx context.Context, rctx *fasthttp.RequestCtx) {
+		span, _ := gtracing.StartSpanFromFastContext(rctx, "postback.event."+name)
+		if span != nil {
+			defer span.Finish()
+		}
+
+		target, ok := ext.directTarget(string(rctx.QueryArgs().Peek("u")))
+		if !ok {
+			rctx.SetStatusCode(http.StatusBadRequest)
+			return
+		}
+
+		ext.sendPixelEvent(ctx, name, rctx.QueryArgs().Peek("i"))
+
+		rctx.Response.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+		rctx.Response.Header.Set("Pragma", "no-cache")
+		rctx.Redirect(target, http.StatusFound)
+	}
+}
+
+// directTarget validates the redirect URL: absolute http(s) and, when
+// WithDirectHosts is set, one of the allowed hosts.
+func (ext *Extension[EventT]) directTarget(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	if len(ext.directHosts) > 0 {
+		if _, ok := ext.directHosts[strings.ToLower(u.Host)]; !ok {
+			return "", false
+		}
+	}
+	return u.String(), true
+}
+
+// sendPixelEvent unpacks the event code and sends it to the stream. Errors are logged.
+func (ext *Extension[EventT]) sendPixelEvent(ctx context.Context, name string, pixelData []byte) {
+	event := ext.eventAllocator()
+	if err := event.Unpack(pixelData, decodeEvents); err != nil {
+		ctxlogger.Get(ctx).Error("unpack event handler",
+			zap.String("handler", name),
+			zap.String("event", event.EventType().String()),
+			zap.Error(err),
+		)
+		return
+	}
+	event.SetDateTime(int64(fasttime.UnixTimestampNano()))
+	if err := ext.eventStream.SendEvent(ctx, &event); err != nil {
+		ctxlogger.Get(ctx).Error("send event handler",
+			zap.String("handler", name),
+			zap.String("event", event.EventType().String()),
+			zap.Error(err),
+		)
+	}
 }
 
 func (ext *Extension[EventT]) eventSimpleHandler(name string) httphandler.ExtHTTPHandler {
 	handlerCode := "postback.event." + name
 	return func(ctx context.Context, rctx *fasthttp.RequestCtx) {
 		var (
-			pixelData = rctx.QueryArgs().Peek("i")
-			event     = ext.eventAllocator()
-			err       = event.Unpack(pixelData, decodeEvents)
-			span, _   = gtracing.StartSpanFromFastContext(rctx, handlerCode)
-			dataCode  []byte
+			span, _  = gtracing.StartSpanFromFastContext(rctx, handlerCode)
+			dataCode []byte
 		)
 
 		if span != nil {
 			defer span.Finish()
 		}
 
-		if err != nil {
-			ctxlogger.Get(ctx).Error("unpack event handler",
-				zap.String("handler", name),
-				zap.String("event", event.EventType().String()),
-				zap.Error(err),
-			)
-		} else {
-			event.SetDateTime(int64(fasttime.UnixTimestampNano()))
-			if err = ext.eventStream.SendEvent(ctx, &event); err != nil {
-				ctxlogger.Get(ctx).Error("send event handler",
-					zap.String("handler", name),
-					zap.String("event", event.EventType().String()),
-					zap.Error(err),
-				)
-			}
-		}
+		ext.sendPixelEvent(ctx, name, rctx.QueryArgs().Peek("i"))
 
 		switch name {
 		case "js":
