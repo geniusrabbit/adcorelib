@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/fasthttp/router"
 	"github.com/geniusrabbit/notificationcenter/v2/dummy"
 	"github.com/stretchr/testify/assert"
 	"github.com/valyala/fasthttp"
+	"go.uber.org/zap"
 
 	"github.com/geniusrabbit/adcorelib/eventtraking/eventgenerator"
 	"github.com/geniusrabbit/adcorelib/eventtraking/eventstream"
@@ -35,7 +37,7 @@ func serveDirect(ext *Extension[*TestEvent], target string) *fasthttp.RequestCtx
 		uri += "&u=" + url.QueryEscape(target)
 	}
 	rctx.Request.SetRequestURI(uri)
-	ext.eventDirectHandler()(context.Background(), &rctx)
+	ext.eventDirectHandler(true)(context.Background(), &rctx)
 	return &rctx
 }
 
@@ -62,4 +64,34 @@ func TestEventDirectHandler(t *testing.T) {
 		assert.Equal(t, http.StatusFound, serveDirect(ext, image).Response.StatusCode())
 		assert.Equal(t, http.StatusBadRequest, serveDirect(ext, "https://evil.example/x.jpg").Response.StatusCode())
 	})
+}
+
+func TestEventDirectHeadRoute(t *testing.T) {
+	const image = "http://localhost:8080/object/image/w640.jpg"
+	var allocated int
+	ext := newDirectTestExtension(
+		WithHTTPHandlerWrapper[*TestEvent](httphandler.NewHTTPHandlerWrapper(nil, nil, zap.NewNop())),
+		WithEventAllocator(func() *TestEvent {
+			allocated++
+			return &TestEvent{}
+		}))
+	r := router.New()
+	ext.InitRouter(context.Background(), r, nil)
+
+	serve := func(method string) *fasthttp.RequestCtx {
+		var rctx fasthttp.RequestCtx
+		rctx.Request.Header.SetMethod(method)
+		rctx.Request.SetRequestURI(DirectPixelPath + "?i=AQID&u=" + url.QueryEscape(image))
+		r.Handler(&rctx)
+		return &rctx
+	}
+
+	head := serve(fasthttp.MethodHead)
+	assert.Equal(t, http.StatusFound, head.Response.StatusCode())
+	assert.Equal(t, image, string(head.Response.Header.Peek("Location")))
+	assert.Equal(t, 0, allocated, "HEAD must not record an event")
+
+	get := serve(fasthttp.MethodGet)
+	assert.Equal(t, http.StatusFound, get.Response.StatusCode())
+	assert.Equal(t, 1, allocated, "GET records one event")
 }
