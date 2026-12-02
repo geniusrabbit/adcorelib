@@ -19,6 +19,7 @@ import (
 	"github.com/geniusrabbit/adcorelib/fasttime"
 	"github.com/geniusrabbit/adcorelib/gtracing"
 	"github.com/geniusrabbit/adcorelib/httpserver/wrappers/httphandler"
+	fasthttpext "github.com/geniusrabbit/adcorelib/net/fasthttp"
 )
 
 const (
@@ -44,6 +45,9 @@ type Extension[EventT EventType] struct {
 
 	// directHosts limits the hosts the direct pixel may redirect to. Empty allows any http(s) host.
 	directHosts map[string]struct{}
+
+	// direct observes the direct pixel; nil without WithDirectMetrics.
+	direct *directMetrics
 }
 
 // NewExtension with options
@@ -81,20 +85,45 @@ const DirectPixelPath = "/go/m"
 // With record false (HEAD) the event is not sent.
 func (ext *Extension[EventT]) eventDirectHandler(record bool) httphandler.ExtHTTPHandler {
 	const name = "direct"
+	method := "get"
+	if !record {
+		method = "head"
+	}
 	return func(ctx context.Context, rctx *fasthttp.RequestCtx) {
 		span, _ := gtracing.StartSpanFromFastContext(rctx, "postback.event."+name)
 		if span != nil {
 			defer span.Finish()
 		}
+		ua := userAgentClass(rctx.UserAgent())
 
 		target, ok := ext.directTarget(string(rctx.QueryArgs().Peek("u")))
 		if !ok {
+			ext.direct.request(method, directBadTarget, ua)
 			rctx.SetStatusCode(http.StatusBadRequest)
 			return
 		}
 
 		if record {
-			ext.sendPixelEvent(ctx, name, rctx.QueryArgs().Peek("i"))
+			pixelData := rctx.QueryArgs().Peek("i")
+			result, eventTime := ext.sendPixelEvent(ctx, name, pixelData)
+			ext.direct.request(method, result, ua)
+			if result == directRecorded {
+				now := time.Now()
+				ext.direct.recorded(pixelData, eventTime, now)
+				if logger := ctxlogger.Get(ctx); logger.Core().Enabled(zap.DebugLevel) {
+					fields := []zap.Field{
+						zap.String("ua", string(rctx.UserAgent())),
+						zap.String("ua_class", ua),
+						zap.String("ip", clientIP(rctx)),
+					}
+					if !eventTime.IsZero() {
+						fields = append(fields, zap.Duration("since_event", now.Sub(eventTime)))
+					}
+					logger.Debug("direct pixel", fields...)
+				}
+			}
+		} else {
+			ext.direct.request(method, directProbe, ua)
 		}
 
 		rctx.Response.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -121,8 +150,16 @@ func (ext *Extension[EventT]) directTarget(raw string) (string, bool) {
 	return u.String(), true
 }
 
-// sendPixelEvent unpacks the event code and sends it to the stream. Errors are logged.
-func (ext *Extension[EventT]) sendPixelEvent(ctx context.Context, name string, pixelData []byte) {
+// eventDateTime is implemented by events that carry the time they were
+// generated at (the bid time for impression pixels).
+type eventDateTime interface {
+	DateTime() time.Time
+}
+
+// sendPixelEvent unpacks the event code and sends it to the stream. Errors are
+// logged. It returns the direct pixel result and the generation time of the
+// event, which is zero when the event does not tell it.
+func (ext *Extension[EventT]) sendPixelEvent(ctx context.Context, name string, pixelData []byte) (result string, eventTime time.Time) {
 	event := ext.eventAllocator()
 	if err := event.Unpack(pixelData, decodeEvents); err != nil {
 		ctxlogger.Get(ctx).Error("unpack event handler",
@@ -130,7 +167,13 @@ func (ext *Extension[EventT]) sendPixelEvent(ctx context.Context, name string, p
 			zap.String("event", event.EventType().String()),
 			zap.Error(err),
 		)
-		return
+		return directUnpackError, time.Time{}
+	}
+	// Read the generation time before SetDateTime replaces it with now.
+	if dt, ok := any(event).(eventDateTime); ok {
+		if t := dt.DateTime(); t.Unix() > 0 {
+			eventTime = t
+		}
 	}
 	event.SetDateTime(int64(fasttime.UnixTimestampNano()))
 	if err := ext.eventStream.SendEvent(ctx, &event); err != nil {
@@ -139,7 +182,17 @@ func (ext *Extension[EventT]) sendPixelEvent(ctx context.Context, name string, p
 			zap.String("event", event.EventType().String()),
 			zap.Error(err),
 		)
+		return directSendError, eventTime
 	}
+	return directRecorded, eventTime
+}
+
+// clientIP is the visitor address: the forwarded one behind a proxy, else the peer.
+func clientIP(rctx *fasthttp.RequestCtx) string {
+	if ip := fasthttpext.IPAdressByRequestCF(rctx); ip != "" {
+		return ip
+	}
+	return rctx.RemoteIP().String()
 }
 
 func (ext *Extension[EventT]) eventSimpleHandler(name string) httphandler.ExtHTTPHandler {

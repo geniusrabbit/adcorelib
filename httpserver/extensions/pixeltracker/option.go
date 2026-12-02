@@ -3,6 +3,8 @@ package pixeltracker
 import (
 	"strings"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/geniusrabbit/adcorelib/eventtraking/eventgenerator"
 	"github.com/geniusrabbit/adcorelib/eventtraking/eventstream"
 	"github.com/geniusrabbit/adcorelib/httpserver/wrappers/httphandler"
@@ -39,6 +41,17 @@ func WithDirectHosts[EventT EventType](hosts ...string) Option[EventT] {
 				ext.directHosts = make(map[string]struct{}, len(hosts))
 			}
 			ext.directHosts[h] = struct{}{}
+		}
+	}
+}
+
+// WithDirectMetrics registers the direct pixel (/go/m) metrics in reg:
+// direct_pixel_requests_total{method,result,ua}, direct_pixel_repeats_total
+// and direct_pixel_since_event_seconds. Without it nothing is recorded.
+func WithDirectMetrics[EventT EventType](reg prometheus.Registerer) Option[EventT] {
+	return func(ext *Extension[EventT]) {
+		if reg != nil {
+			ext.direct = newDirectMetrics(reg)
 		}
 	}
 }
