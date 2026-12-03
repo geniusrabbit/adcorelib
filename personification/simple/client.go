@@ -3,6 +3,7 @@ package simple
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -66,6 +67,7 @@ func newCatalogIndex(list []*Item) catalogIndex {
 			idx.patterns = append(idx.patterns, item)
 		}
 	}
+	sortBySpecificity(idx.patterns)
 	return idx
 }
 
@@ -123,16 +125,12 @@ func (s *SimpleClient) Detect(ctx context.Context, req *udetect.Request) (*udete
 	applyUARules(&d, req.UA)
 	applyClientHints(&d, req.ClientHints)
 	cat := s.snapshot()
-	osID, osVerID := cat.oss.lookup(d.osName, d.osVersion)
-	if osID == 0 {
-		osID = cat.oss.matchUA(req.UA)
-	}
-	brID, brVerID := cat.browsers.lookup(d.brName, d.brVersion)
-	if brID == 0 {
-		brID = cat.browsers.matchUA(req.UA)
-	}
+	osID, osVerID := cat.oss.resolve(&d.osName, &d.osVersion, d.osFallback, req.UA)
+	brID, brVerID := cat.browsers.resolve(&d.brName, &d.brVersion, d.brFallback, req.UA)
 	if req.ClientHints != nil {
-		if name, ver, id, verID, ok := cat.browserFromHints(req.ClientHints.Brands); ok {
+		if name, ver, id, verID, generic, ok := cat.browserFromHints(req.ClientHints.Brands); ok && (!generic || brID == 0) {
+			// A bare "Chromium" brand only fills a gap: the UA result is
+			// more specific for forks that do not send their own brand.
 			d.brName, d.brVersion, brID, brVerID = name, ver, id, verID
 		}
 	}
@@ -172,6 +170,8 @@ func (s *SimpleClient) Detect(ctx context.Context, req *udetect.Request) (*udete
 				DNT:             req.DNT,
 				LMT:             req.LMT,
 				AdBlock:         req.AdBlock,
+				PrivateBrowsing: req.PrivateBrowsing,
+				Extensions:      req.Extensions,
 				IsWebView:       b2i[int8](d.webView),
 				IsRobot:         b2i[int8](ua.Bot || ua.Name == "curl" || ua.Name == useragent.HeadlessChrome || isBotUA(req.UA)),
 				Languages:       req.Languages,
@@ -194,7 +194,8 @@ func (s *SimpleClient) browserGet(name, version string) (rootID, versionID uint)
 
 // browserFromHints resolves Client Hints brands against the browser catalog.
 // It returns ok=false when no brand is a catalog family, so the UA result stays.
-func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version string, id, versionID uint, ok bool) {
+// generic reports that only the "Chromium" brand matched.
+func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version string, id, versionID uint, generic, ok bool) {
 	for _, b := range brandCandidates(brands) {
 		names := [2]string{b.Brand, brandAliases[strings.ToLower(b.Brand)]}
 		for _, n := range names {
@@ -202,11 +203,31 @@ func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version
 				continue
 			}
 			if id, versionID = c.browsers.lookup(n, b.Version); id != 0 {
-				return n, b.Version, id, versionID, true
+				return n, b.Version, id, versionID, strings.EqualFold(b.Brand, "Chromium"), true
 			}
 		}
 	}
-	return "", "", 0, 0, false
+	return "", "", 0, 0, false, false
+}
+
+// resolve finds the catalog family for a detected name: the name itself,
+// then the rule fallback, then the match_ua_exp patterns. A pattern match
+// takes the version that follows the matched token in the UA (the parser
+// version belongs to another family) and renames the result to the catalog name.
+func (idx catalogIndex) resolve(name, version *string, fallback, ua string) (rootID, versionID uint) {
+	if rootID, versionID = idx.lookup(*name, *version); rootID != 0 {
+		return rootID, versionID
+	}
+	if rootID, versionID = idx.lookup(fallback, *version); rootID != 0 {
+		*name = fallback
+		return rootID, versionID
+	}
+	item, ver := idx.matchUA(ua)
+	if item == nil {
+		return 0, 0
+	}
+	*name, *version = item.Name, ver
+	return item.ID, matchVersion(item.Versions, types.IgnoreParseVersion(ver))
 }
 
 // lookup finds the family by name through the index.
@@ -220,18 +241,65 @@ func (idx catalogIndex) lookup(name, version string) (rootID, versionID uint) {
 	return 0, 0
 }
 
-// matchUA returns the first family whose UA pattern matches ua. No version
-// is resolved: the version in the UA belongs to whatever mileusna parsed.
-func (idx catalogIndex) matchUA(ua string) uint {
+// matchUA returns the most specific family whose UA pattern matches ua (see
+// [sortBySpecificity]) and the version written right after the matched
+// token ("Edg" + "/131.0" -> "131.0"), or "" when there is none.
+func (idx catalogIndex) matchUA(ua string) (*Item, string) {
 	if ua == "" {
-		return 0
+		return nil, ""
 	}
 	for _, item := range idx.patterns {
-		if item.UAPattern.MatchString(ua) {
-			return item.ID
+		if loc := item.UAPattern.FindStringIndex(ua); loc != nil {
+			return item, versionAfter(ua[loc[1]:])
 		}
 	}
-	return 0
+	return nil, ""
+}
+
+// versionAfter reads a dotted version at the start of s, after an optional
+// "/" or " " separator.
+func versionAfter(s string) string {
+	if s != "" && (s[0] == '/' || s[0] == ' ') {
+		s = s[1:]
+	}
+	end := 0
+	for end < len(s) && (s[end] >= '0' && s[end] <= '9' || s[end] == '.' && end > 0) {
+		end++
+	}
+	return strings.TrimRight(s[:end], ".")
+}
+
+// specificityUAs are common user agents. A pattern that matches many of them
+// ("Chrome", "Safari", "Linux") is generic, one that matches few ("CriOS",
+// "YaBrowser", "Edg") names a specific family. The fallback tries specific
+// patterns first, so a Yandex UA with an unknown name is Yandex, not Chrome.
+var specificityUAs = []string{
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+	"Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+	"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+	"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+	"Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0",
+	"Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+}
+
+// sortBySpecificity orders patterns by how many [specificityUAs] they match,
+// fewest first. Equal counts keep the catalog order.
+func sortBySpecificity(items []*Item) {
+	score := make(map[*Item]int, len(items))
+	for _, item := range items {
+		for _, ua := range specificityUAs {
+			if item.UAPattern.MatchString(ua) {
+				score[item]++
+			}
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return score[items[i]] < score[items[j]] })
 }
 
 // matchVersion picks the child whose range contains ua: Min <= ua < Max.

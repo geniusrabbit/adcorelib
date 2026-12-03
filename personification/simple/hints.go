@@ -11,9 +11,14 @@ import (
 type detected struct {
 	osName, osVersion string
 	brName, brVersion string
-	deviceType        udetect.DeviceType
-	make, model       string
-	webView           bool
+	// osFallback and brFallback are looked up when the catalog has no row for
+	// osName / brName. A rule names the specific family (Chrome iOS) and keeps
+	// what the parser said (Chrome), so a catalog without the specific row
+	// still resolves the family as before.
+	osFallback, brFallback string
+	deviceType             udetect.DeviceType
+	make, model            string
+	webView                bool
 }
 
 // applyClientHints overrides UA-derived values with Client Hints / OpenRTB sua.
@@ -25,16 +30,27 @@ func applyClientHints(d *detected, ch *udetect.ClientHints) {
 	if ch == nil {
 		return
 	}
-	if platform := normalizePlatform(ch.Platform); platform != "" {
+	platform := normalizePlatform(ch.Platform)
+	switch {
+	case platform != "" && d.osFallback != "" && strings.EqualFold(platform, d.osFallback):
+		// The hint names the generic family of what the UA rules found
+		// (Linux for Ubuntu, Android for HarmonyOS): keep the specific one.
+		// The platform version belongs to the generic family, so it is not used.
+	case platform != "":
 		sameFamily := strings.EqualFold(platform, d.osName)
 		d.osName = platform
+		if !sameFamily {
+			d.osFallback = ""
+		}
 		switch {
 		case ch.PlatformVersion != "":
 			d.osVersion = platformVersion(platform, ch.PlatformVersion)
 		case !sameFamily:
 			d.osVersion = ""
 		}
-	} else if ch.PlatformVersion != "" && d.osName != "" {
+	case ch.PlatformVersion != "":
+		// Without a family the version cannot be mapped to a catalog row,
+		// but it is kept on the device (modirect os_ver with a bare UA).
 		d.osVersion = platformVersion(d.osName, ch.PlatformVersion)
 	}
 	if ch.Model != "" {

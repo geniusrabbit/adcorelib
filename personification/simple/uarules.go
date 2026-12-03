@@ -2,6 +2,7 @@ package simple
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -16,6 +17,7 @@ func applyUARules(d *detected, ua string) {
 		return
 	}
 	applyTVRules(d, ua)
+	applyOSRules(d, ua)
 	applyBrowserRules(d, ua)
 	d.webView = d.webView || isWebViewUA(ua)
 	if d.deviceType == udetect.DeviceTypeMobile && isAndroidTabletUA(d.osName, ua) {
@@ -83,26 +85,190 @@ func applyTVRules(d *detected, ua string) {
 	}
 }
 
-// browserTokens are vendor browsers that mileusna reports as "Chrome".
-// The first token found wins. Values are catalog names.
-var browserTokens = []struct {
-	token, name string
-	version     *regexp.Regexp
-}{
-	{"; wv)", "Android WebView", regexp.MustCompile(`Chrome/(\d+(?:\.\d+)*)`)},
-	{"Whale/", "Whale", regexp.MustCompile(`Whale/(\d+(?:\.\d+)*)`)},
-	{"coc_coc_browser/", "Coc Coc", regexp.MustCompile(`coc_coc_browser/(\d+(?:\.\d+)*)`)},
-	{"Silk/", "Amazon Silk", regexp.MustCompile(`Silk/(\d+(?:\.\d+)*)`)},
+// browserRule is a browser that mileusna reports under another name
+// (usually "Chrome" or "Safari") or under a name the catalog does not use.
+type browserRule struct {
+	tokens  []string // any of them selects the rule
+	name    string   // catalog match_name_exp
+	version *regexp.Regexp
+}
+
+func verRe(prefix string) *regexp.Regexp {
+	return regexp.MustCompile(prefix + `(\d+(?:\.\d+)*)`)
+}
+
+// browserRules run in order and the first match wins. In-app browsers come
+// first (they also carry "; wv)" or a vendor token), the generic Android
+// WebView marker comes last. Names are catalog match_name_exp values; the
+// name mileusna gave is kept as the fallback.
+var browserRules = []browserRule{
+	{[]string{"Instagram "}, "Instagram", verRe(`Instagram `)},
+	{[]string{"FBAN/", "FBAV/", "FB_IAB"}, "Facebook", verRe(`FBAV/`)},
+	{[]string{"CriOS/"}, "Chrome iOS", verRe(`CriOS/`)},
+	{[]string{"FxiOS/"}, "Firefox iOS", verRe(`FxiOS/`)},
+	{[]string{"EdgiOS/", "EdgA/"}, "Edge", verRe(`Edg(?:iOS|A)/`)},
+	{[]string{"Opera Mini"}, "Opera Mini", verRe(`Opera Mini/`)},
+	{[]string{"OPiOS/"}, "Opera", verRe(`OPiOS/`)},
+	{[]string{"Brave/", "Brave "}, "Brave", verRe(`Brave/`)},
+	{[]string{"YaBrowser/", "YaSearchBrowser/"}, "Yandex Browser", verRe(`Ya(?:Search)?Browser/`)},
+	{[]string{"Ddg/", "DuckDuckGo/"}, "DuckDuckGo", verRe(`(?:Ddg|DuckDuckGo)/`)},
+	{[]string{"SamsungBrowser/"}, "Samsung Internet", verRe(`SamsungBrowser/`)},
+	{[]string{"UCBrowser/", "UCMobile/", "UCWEB"}, "UC Browser", verRe(`UC(?:Browser|Mobile)/`)},
+	{[]string{"MQQBrowser/", "QQBrowser/"}, "QQ Browser", verRe(`M?QQBrowser/`)},
+	{[]string{"HuaweiBrowser/"}, "Huawei Browser", verRe(`HuaweiBrowser/`)},
+	{[]string{"MiuiBrowser/"}, "MIUI Browser", verRe(`MiuiBrowser/`)},
+	{[]string{"Whale/"}, "Whale", verRe(`Whale/`)},
+	{[]string{"coc_coc_browser/"}, "Coc Coc", verRe(`coc_coc_browser/`)},
+	{[]string{"Silk/"}, "Amazon Silk", verRe(`Silk/`)},
+	{[]string{"; wv)"}, "Android WebView", verRe(`Chrome/`)},
+}
+
+func (r *browserRule) match(ua string) bool {
+	for _, t := range r.tokens {
+		if strings.Contains(ua, t) {
+			return true
+		}
+	}
+	return false
 }
 
 func applyBrowserRules(d *detected, ua string) {
-	for _, bt := range browserTokens {
-		if !strings.Contains(ua, bt.token) {
+	for i := range browserRules {
+		r := &browserRules[i]
+		if !r.match(ua) {
 			continue
 		}
-		d.brName, d.brVersion = bt.name, ""
-		if m := bt.version.FindStringSubmatch(ua); m != nil {
+		setBrowser(d, r.name, "")
+		if m := r.version.FindStringSubmatch(ua); m != nil {
 			d.brVersion = m[1]
+		}
+		return
+	}
+	// iOS Safari: mileusna calls it "Safari", the catalog has Mobile Safari.
+	// Other iOS browsers are handled by the tokens above.
+	if strings.EqualFold(d.brName, "Safari") && (isIOSDeviceUA(ua) || strings.EqualFold(d.osName, "iOS")) {
+		setBrowser(d, "Mobile Safari", d.brVersion)
+	}
+}
+
+// setBrowser replaces the browser name and keeps the previous one as the
+// catalog fallback.
+func setBrowser(d *detected, name, version string) {
+	if d.brName != "" && !strings.EqualFold(d.brName, name) {
+		d.brFallback = d.brName
+	}
+	d.brName, d.brVersion = name, version
+}
+
+// setOS replaces the OS name and keeps the previous one as the catalog fallback.
+func setOS(d *detected, name, version string) {
+	if d.osName != "" && !strings.EqualFold(d.osName, name) {
+		d.osFallback = d.osName
+	}
+	d.osName, d.osVersion = name, version
+}
+
+func isIOSDeviceUA(ua string) bool {
+	return strings.Contains(ua, "iPhone") || strings.Contains(ua, "iPad") || strings.Contains(ua, "iPod")
+}
+
+var (
+	reIOSVersion    = regexp.MustCompile(`(?:iPhone|CPU) (?:iPhone )?OS (\d+(?:[_.]\d+)*)`)
+	reIOSToken      = regexp.MustCompile(`\biOS[ /]?(\d+(?:\.\d+)*)`)
+	reDarwin        = regexp.MustCompile(`CFNetwork/[\d.]+ Darwin/(\d+)`)
+	reUbuntuVersion = regexp.MustCompile(`Ubuntu[/ ](\d+(?:\.\d+)*)`)
+)
+
+// isIPadDesktopUA reports an iPad in "desktop site" mode: a Macintosh UA
+// with the iOS "Mobile/" build token or an iOS-only browser token. Real
+// macOS browsers send neither.
+func isIPadDesktopUA(ua string) bool {
+	if !strings.Contains(ua, "Macintosh") {
+		return false
+	}
+	return strings.Contains(ua, " Mobile/") || strings.Contains(ua, "CriOS/") ||
+		strings.Contains(ua, "FxiOS/") || strings.Contains(ua, "EdgiOS/")
+}
+
+// iosFromAppUA finds iOS in UAs mileusna does not parse: old "iPhone OS 7_0"
+// browsers, app UAs with an "iOS 12.1" token, and CFNetwork/Darwin system
+// UAs (Darwin 18 is iOS 12, the offset holds since iOS 7). CFNetwork on
+// macOS carries an architecture or "Macintosh", so those are skipped.
+func iosFromAppUA(ua string) (name, version string, ok bool) {
+	if m := reIOSVersion.FindStringSubmatch(ua); m != nil && isIOSDeviceUA(ua) {
+		return "iOS", strings.ReplaceAll(m[1], "_", "."), true
+	}
+	if m := reIOSToken.FindStringSubmatch(ua); m != nil {
+		return "iOS", m[1], true
+	}
+	if m := reDarwin.FindStringSubmatch(ua); m != nil &&
+		!strings.Contains(ua, "Macintosh") && !strings.Contains(ua, "x86_64") && !strings.Contains(ua, "arm64") {
+		if darwin, err := strconv.Atoi(m[1]); err == nil && darwin >= 13 {
+			return "iOS", strconv.Itoa(darwin-6) + ".0", true
+		}
+	}
+	if isIOSDeviceUA(ua) {
+		return "iOS", "", true
+	}
+	return "", "", false
+}
+
+// linuxDistros are Linux UA tokens with their catalog names. They only
+// refine an OS that mileusna reports as Linux (or not at all).
+var linuxDistros = []struct{ token, name string }{
+	{"Ubuntu", "Ubuntu"},
+	{"Fedora", "Fedora"},
+	{"Debian", "Debian"},
+	{"CentOS", "CentOS"},
+	{"Red Hat", "RHEL"},
+	{"SUSE", "SUSE Linux"},
+}
+
+// applyOSRules fixes OS families mileusna misses or reports too broadly.
+// It runs after the TV rules, which own their OS names.
+func applyOSRules(d *detected, ua string) {
+	switch {
+	case strings.Contains(ua, "CrOS"):
+		// mileusna reports "ChromeOS" for current UAs and nothing for old ones.
+		// The fallback keeps the mileusna spelling.
+		if !strings.EqualFold(d.osName, "Chrome OS") {
+			setOS(d, "Chrome OS", "")
+			if d.osFallback == "" {
+				d.osFallback = "ChromeOS"
+			}
+		}
+		return
+	case strings.Contains(ua, "HarmonyOS"):
+		setOS(d, "HarmonyOS", "")
+		return
+	}
+	if isIPadDesktopUA(ua) {
+		// iPadOS Safari / Chrome "desktop site" sends a macOS UA
+		setOS(d, "iOS", "")
+		d.deviceType = udetect.DeviceTypeTablet
+		return
+	}
+	if d.osName == "" {
+		if name, version, ok := iosFromAppUA(ua); ok {
+			setOS(d, name, version)
+			return
+		}
+	}
+	if d.osName != "" && !strings.EqualFold(d.osName, "Linux") {
+		return
+	}
+	for _, dist := range linuxDistros {
+		if !strings.Contains(ua, dist.token) {
+			continue
+		}
+		setOS(d, dist.name, "")
+		if d.osFallback == "" {
+			d.osFallback = "Linux"
+		}
+		if dist.name == "Ubuntu" {
+			if m := reUbuntuVersion.FindStringSubmatch(ua); m != nil {
+				d.osVersion = m[1]
+			}
 		}
 		return
 	}
