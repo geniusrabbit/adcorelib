@@ -48,7 +48,9 @@ func applyClientHints(d *detected, ch *udetect.ClientHints) {
 		case !sameFamily:
 			d.osVersion = ""
 		}
-	case ch.PlatformVersion != "" && d.osName != "":
+	case ch.PlatformVersion != "":
+		// Without a family the version cannot be mapped to a catalog row,
+		// but it is kept on the device (modirect os_ver with a bare UA).
 		d.osVersion = platformVersion(d.osName, ch.PlatformVersion)
 	}
 	if ch.Model != "" {
