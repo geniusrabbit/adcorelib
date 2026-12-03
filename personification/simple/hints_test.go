@@ -80,7 +80,7 @@ func TestDetectMacOSVersionFromHints(t *testing.T) {
 func TestDetectAndroidVersionAndTablet(t *testing.T) {
 	d := detect(t, uaChromeAndroK, &udetect.ClientHints{Platform: "Android", PlatformVersion: "14.0.0", Mobile: boolp(true), Model: "Pixel 8"})
 	require.Equal(t, uint(3014), d.OS.VersionID)
-	require.Equal(t, udetect.DeviceTypeMobile, d.DeviceType)
+	require.Equal(t, udetect.DeviceTypePhone, d.DeviceType)
 	require.Equal(t, "Pixel 8", d.Model)
 
 	d = detect(t, uaChromeAndroT, &udetect.ClientHints{Platform: "Android", Mobile: boolp(false)})
@@ -123,4 +123,31 @@ func TestPlatformVersionWindows(t *testing.T) {
 		require.Equal(t, want, platformVersion("Windows", in), in)
 	}
 	require.Equal(t, "14.4", platformVersion("macOS", "14.4"))
+}
+
+func TestMobileHintDeviceType(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		dt     udetect.DeviceType
+		os     string
+		mobile bool
+		want   udetect.DeviceType
+	}{
+		{"?1 on an unknown device is a phone", udetect.DeviceTypeUnknown, "", true, udetect.DeviceTypePhone},
+		{"?1 refines a generic mobile", udetect.DeviceTypeMobile, "Android", true, udetect.DeviceTypePhone},
+		{"?1 keeps a tablet", udetect.DeviceTypeTablet, "Android", true, udetect.DeviceTypeTablet},
+		{"?1 does not make Windows a phone", udetect.DeviceTypePC, "Windows", true, udetect.DeviceTypePC},
+		{"?1 does not make macOS a phone", udetect.DeviceTypeUnknown, "macOS", true, udetect.DeviceTypePC},
+		{"?1 on a PC UA with an unknown OS is a phone", udetect.DeviceTypePC, "", true, udetect.DeviceTypePhone},
+		{"?0 on Android is a tablet", udetect.DeviceTypePhone, "Android", false, udetect.DeviceTypeTablet},
+		{"?0 on an unknown device is a PC", udetect.DeviceTypeUnknown, "", false, udetect.DeviceTypePC},
+		{"TV is kept", udetect.DeviceTypeTV, "Tizen", true, udetect.DeviceTypeTV},
+	} {
+		require.Equal(t, tt.want, deviceTypeFromMobileHint(tt.dt, tt.os, tt.mobile), tt.name)
+	}
+}
+
+func TestWindowsWithMobileHintStaysPC(t *testing.T) {
+	d := detect(t, uaChromeWin, &udetect.ClientHints{Mobile: boolp(true)})
+	require.Equal(t, udetect.DeviceTypePC, d.DeviceType)
 }
