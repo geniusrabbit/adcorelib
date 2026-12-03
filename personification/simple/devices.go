@@ -231,6 +231,9 @@ func deviceTypeFromModel(dt, modelType udetect.DeviceType) udetect.DeviceType {
 		return modelType
 	case modelType == udetect.DeviceTypeTablet && (dt == udetect.DeviceTypeMobile || dt == udetect.DeviceTypePhone):
 		return udetect.DeviceTypeTablet
+	case dt == udetect.DeviceTypeMobile && modelType == udetect.DeviceTypePhone:
+		// the catalog model tells a generic mobile device apart
+		return udetect.DeviceTypePhone
 	}
 	return dt
 }

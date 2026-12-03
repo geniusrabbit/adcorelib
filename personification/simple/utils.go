@@ -10,7 +10,8 @@ import (
 
 func deviceType(ua *useragent.UserAgent) udetect.DeviceType {
 	if ua.Mobile {
-		return udetect.DeviceTypeMobile
+		// mileusna marks phones (and Android tablets, fixed by the UA rules)
+		return udetect.DeviceTypePhone
 	}
 	if ua.Tablet {
 		return udetect.DeviceTypeTablet

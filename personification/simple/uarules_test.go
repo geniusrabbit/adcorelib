@@ -44,12 +44,12 @@ func TestUARules(t *testing.T) {
 		browser uint64
 		dt      udetect.DeviceType
 	}{
-		{"android webview", "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36", 10, 2, udetect.DeviceTypeMobile},
-		{"android chrome phone", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", 10, 1, udetect.DeviceTypeMobile},
+		{"android webview", "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.230 Mobile Safari/537.36", 10, 2, udetect.DeviceTypePhone},
+		{"android chrome phone", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", 10, 1, udetect.DeviceTypePhone},
 		{"android chrome tablet", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", 10, 1, udetect.DeviceTypeTablet},
 		{"samsung tablet", "Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/23.0 Chrome/115.0.0.0 Safari/537.36", 10, 6, udetect.DeviceTypeTablet},
-		{"dalvik in-app stays mobile", "Dalvik/2.1.0 (Linux; U; Android 11; SM-G991B Build/RP1A.200720.012)", 10, 0, udetect.DeviceTypeMobile},
-		{"whale", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 Whale/3.24.0.0", 10, 3, udetect.DeviceTypeMobile},
+		{"dalvik in-app stays a phone", "Dalvik/2.1.0 (Linux; U; Android 11; SM-G991B Build/RP1A.200720.012)", 10, 0, udetect.DeviceTypePhone},
+		{"whale", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 Whale/3.24.0.0", 10, 3, udetect.DeviceTypePhone},
 		{"coc coc", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) coc_coc_browser/120.0.0 Chrome/120.0.0.0 Safari/537.36", 19, 4, udetect.DeviceTypePC},
 		{"tizen tv", "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36", 12, 0, udetect.DeviceTypeTV},
 		{"webos tv", "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.79 Safari/537.36 WebAppManager", 13, 1, udetect.DeviceTypeTV},
@@ -59,8 +59,8 @@ func TestUARules(t *testing.T) {
 		{"roku", "Roku/DVP-12.5 (12.5.0.4174-46)", 0, 0, udetect.DeviceTypeSetTopBox},
 		{"chromecast", "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 CrKey/1.56.500000", 11, 0, udetect.DeviceTypeSetTopBox},
 		{"playstation", "Mozilla/5.0 (PlayStation; PlayStation 5/6.50) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15", 17, 0, udetect.DeviceTypeSetTopBox},
-		{"kaios", "Mozilla/5.0 (Mobile; LYF/F300B/LYF-F300B-001-01-15-130718-i;Android; rv:48.0) Gecko/48.0 Firefox/48.0 KAIOS/2.5", 18, 0, udetect.DeviceTypeMobile},
-		{"ua pattern fallback", "Mozilla/5.0 (WeirdOS 3; Mobile) Gecko/1.0", 20, 0, udetect.DeviceTypeMobile},
+		{"kaios", "Mozilla/5.0 (Mobile; LYF/F300B/LYF-F300B-001-01-15-130718-i;Android; rv:48.0) Gecko/48.0 Firefox/48.0 KAIOS/2.5", 18, 0, udetect.DeviceTypePhone},
+		{"ua pattern fallback", "Mozilla/5.0 (WeirdOS 3; Mobile) Gecko/1.0", 20, 0, udetect.DeviceTypePhone},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

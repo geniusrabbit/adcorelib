@@ -113,7 +113,7 @@ func TestOSFamilyRules(t *testing.T) {
 		{"plain linux", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", 34, "x86_64", udetect.DeviceTypePC},
 		{"chrome os", "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", 36, "", udetect.DeviceTypePC},
 		{"old chrome os", "Mozilla/5.0 (X11; CrOS i686 4319.74.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/29.0.1547.57 Safari/537.36", 36, "", udetect.DeviceTypeUnknown},
-		{"harmonyos", "Mozilla/5.0 (Linux; Android 12; HarmonyOS; NOH-AN00; HMSCore 6.13.0.302) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.5735.196 HuaweiBrowser/15.0.4.312 Mobile Safari/537.36", 37, "", udetect.DeviceTypeMobile},
+		{"harmonyos", "Mozilla/5.0 (Linux; Android 12; HarmonyOS; NOH-AN00; HMSCore 6.13.0.302) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.5735.196 HuaweiBrowser/15.0.4.312 Mobile Safari/537.36", 37, "", udetect.DeviceTypePhone},
 		{"ios app cfnetwork", "MyApp/70 CFNetwork/1410.0.3 Darwin/22.6.0", 32, "16.0", udetect.DeviceTypeUnknown},
 		{"ios app token", "ViaFree-DK/3.8.3 (com.MTGx.ViaFree.dk; build:7383; iOS 12.1.0) Alamofire/4.7.0", 32, "12.1.0", udetect.DeviceTypeUnknown},
 		{"macos cfnetwork is not ios", "MyApp/1.0 CFNetwork/1410.0.3 Darwin/22.6.0 (x86_64)", 0, "", udetect.DeviceTypeUnknown},
