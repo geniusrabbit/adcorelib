@@ -14,25 +14,82 @@ import (
 const AcceptCHValue = "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, " +
 	"Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Model"
 
+// Client Hints header names read by the detector.
+const (
+	HeaderCHUA                = "Sec-CH-UA"
+	HeaderCHUAFullVersionList = "Sec-CH-UA-Full-Version-List"
+	HeaderCHUAPlatform        = "Sec-CH-UA-Platform"
+	HeaderCHUAPlatformVersion = "Sec-CH-UA-Platform-Version"
+	HeaderCHUAModel           = "Sec-CH-UA-Model"
+	HeaderCHUAArch            = "Sec-CH-UA-Arch"
+	HeaderCHUABitness         = "Sec-CH-UA-Bitness"
+	HeaderCHUAMobile          = "Sec-CH-UA-Mobile"
+)
+
 // ClientHintsFromHeaders reads the Sec-CH-UA* request headers.
 // It returns nil when none is present.
+//
+// Only SSP endpoints, where the browser itself sends the request, read hints
+// from headers. DSP protocols carry them in the protocol: use
+// [ClientHintsFromQuery] or the OpenRTB device.sua mapping.
 func ClientHintsFromHeaders(h *fasthttp.RequestHeader) *udetect.ClientHints {
 	if h == nil {
 		return nil
 	}
-	ch := &udetect.ClientHints{
-		Platform:        parseSFString(h.Peek("Sec-CH-UA-Platform")),
-		PlatformVersion: parseSFString(h.Peek("Sec-CH-UA-Platform-Version")),
-		Model:           parseSFString(h.Peek("Sec-CH-UA-Model")),
-		Architecture:    parseSFString(h.Peek("Sec-CH-UA-Arch")),
-		Bitness:         parseSFString(h.Peek("Sec-CH-UA-Bitness")),
-		Mobile:          parseSFBool(h.Peek("Sec-CH-UA-Mobile")),
+	return clientHintsFrom(func(header string) string { return string(h.Peek(header)) })
+}
+
+// QueryClientHintKeys maps each Client Hints header to the query parameter
+// names partners use for it, in priority order: the first non-empty one wins.
+// Documented partner spellings ("ch-ua-*" for push and directclick,
+// "sec-ch-uaplatform" for modirect) come before the standard header names.
+// It is the one table for every DSP protocol that passes hints in the query
+// (push, directclick, modirect, ...).
+var QueryClientHintKeys = map[string][]string{
+	HeaderCHUA:                {"ch-ua", "sec-ch-ua"},
+	HeaderCHUAFullVersionList: {"ch-ua-full-version-list", "sec-ch-ua-fullversion-list", "sec-ch-ua-full-version-list"},
+	HeaderCHUAPlatform:        {"ch-ua-platform", "sec-ch-uaplatform", "sec-ch-ua-platform"},
+	HeaderCHUAPlatformVersion: {"ch-ua-platform-version", "sec-ch-uaplatform-version", "sec-ch-ua-platform-version"},
+	HeaderCHUAModel:           {"ch-ua-model", "sec-ch-ua-model"},
+	HeaderCHUAArch:            {"ch-ua-arch", "sec-ch-ua-arch"},
+	HeaderCHUABitness:         {"ch-ua-bitness", "sec-ch-ua-bitness"},
+	HeaderCHUAMobile:          {"ch-ua-mobile", "sec-ch-ua-mobile"},
+}
+
+// ClientHintsFromQuery reads Client Hints from query parameters named in
+// [QueryClientHintKeys]. Values use the header syntax ("Windows" quoted or
+// not, "?1" or "1" for mobile). It never reads request headers, so the HTTP
+// headers of a server-to-server call cannot leak into the visitor's hints.
+// It returns nil when none is present.
+func ClientHintsFromQuery(args *fasthttp.Args) *udetect.ClientHints {
+	if args == nil {
+		return nil
 	}
-	if list := h.Peek("Sec-CH-UA-Full-Version-List"); len(list) > 0 {
-		ch.Brands = ParseBrandList(string(list))
+	return clientHintsFrom(func(header string) string {
+		for _, key := range QueryClientHintKeys[header] {
+			if v := strings.TrimSpace(string(args.Peek(key))); v != "" {
+				return v
+			}
+		}
+		return ""
+	})
+}
+
+// clientHintsFrom builds hints from header values returned by get.
+func clientHintsFrom(get func(header string) string) *udetect.ClientHints {
+	ch := &udetect.ClientHints{
+		Platform:        unquoteSF(get(HeaderCHUAPlatform)),
+		PlatformVersion: unquoteSF(get(HeaderCHUAPlatformVersion)),
+		Model:           unquoteSF(get(HeaderCHUAModel)),
+		Architecture:    unquoteSF(get(HeaderCHUAArch)),
+		Bitness:         unquoteSF(get(HeaderCHUABitness)),
+		Mobile:          parseSFBool(get(HeaderCHUAMobile)),
+	}
+	if list := get(HeaderCHUAFullVersionList); list != "" {
+		ch.Brands = ParseBrandList(list)
 	}
 	if len(ch.Brands) == 0 {
-		ch.Brands = ParseBrandList(string(h.Peek("Sec-CH-UA")))
+		ch.Brands = ParseBrandList(get(HeaderCHUA))
 	}
 	if ch.IsEmpty() {
 		return nil
@@ -104,20 +161,14 @@ func unquoteSF(s string) string {
 	return s
 }
 
-func parseSFString(b []byte) string {
-	if len(b) == 0 {
-		return ""
-	}
-	return unquoteSF(string(b))
-}
-
-// parseSFBool parses a structured-field boolean ("?1" / "?0").
-func parseSFBool(b []byte) *bool {
-	switch strings.TrimSpace(string(b)) {
-	case "?1":
+// parseSFBool parses a structured-field boolean ("?1" / "?0"). Query
+// parameters also come as "1" / "0" or quoted, which is accepted too.
+func parseSFBool(s string) *bool {
+	switch strings.Trim(strings.TrimSpace(s), `"`) {
+	case "?1", "1":
 		v := true
 		return &v
-	case "?0":
+	case "?0", "0":
 		v := false
 		return &v
 	}
