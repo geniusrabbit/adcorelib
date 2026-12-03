@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/geniusrabbit/udetect"
+
+	"github.com/geniusrabbit/adcorelib/personification"
 )
 
 // detected is the OS, browser and device type of one request before catalog lookup.
@@ -71,6 +73,9 @@ func applyClientHints(d *detected, ch *udetect.ClientHints) {
 
 // deviceTypeFromMobileHint refines the UA device type with Sec-CH-UA-Mobile.
 // Chrome on an Android tablet sends ?0 while its UA still looks like a phone.
+// ?1 means a phone (tablets send ?0). It does not turn a desktop OS into a
+// phone: a wrong mobile flag from a partner is more likely than a phone
+// running Windows.
 func deviceTypeFromMobileHint(dt udetect.DeviceType, osName string, mobile bool) udetect.DeviceType {
 	switch dt {
 	case udetect.DeviceTypeTV, udetect.DeviceTypeSetTopBox, udetect.DeviceTypeConnected,
@@ -78,8 +83,14 @@ func deviceTypeFromMobileHint(dt udetect.DeviceType, osName string, mobile bool)
 		return dt
 	}
 	if mobile {
-		if dt == udetect.DeviceTypePC || dt == udetect.DeviceTypeUnknown {
-			return udetect.DeviceTypeMobile
+		switch {
+		case personification.IsDesktopOS(osName):
+			if dt == udetect.DeviceTypeUnknown {
+				return udetect.DeviceTypePC
+			}
+			return dt
+		case dt == udetect.DeviceTypePC, dt == udetect.DeviceTypeUnknown, dt == udetect.DeviceTypeMobile:
+			return udetect.DeviceTypePhone
 		}
 		return dt
 	}

@@ -136,11 +136,49 @@ func StringArrayFilter(arr gosql.NullableStringArray) (gosql.StringArray, bool) 
 // request may report for the same kind of device. OpenRTB/AdCOM define
 // 1 = "mobile/tablet (general)", 4 = phone, 5 = tablet, and 6 = "connected
 // device" as a superset of connected TV (3) and set-top box (7). The UA
-// detector reports phones as 1, while RTB supply usually sends 4.
+// detector reports phones as 4 and tablets as 5; 1 remains for supply that
+// sends the general type and for older events.
 var deviceTypeEquivalents = map[uint64][]uint64{
 	uint64(udetect.DeviceTypeMobile):    {uint64(udetect.DeviceTypePhone), uint64(udetect.DeviceTypeTablet)},
 	uint64(udetect.DeviceTypePhone):     {uint64(udetect.DeviceTypeMobile)},
 	uint64(udetect.DeviceTypeConnected): {uint64(udetect.DeviceTypeTV), uint64(udetect.DeviceTypeSetTopBox)},
+}
+
+// deviceTypesCovering is the reverse of [deviceTypeEquivalents]: for a
+// request device type, the other targeted types that accept it.
+var deviceTypesCovering = func() map[uint64][]uint64 {
+	res := map[uint64][]uint64{}
+	for target, eqs := range deviceTypeEquivalents {
+		for _, actual := range eqs {
+			res[actual] = append(res[actual], target)
+		}
+	}
+	return res
+}()
+
+// DeviceTypeCovers reports whether targeting device type target accepts a
+// request whose device type is actual, with the same equivalents as
+// [BaseFilter.SetDeviceTypes]: Mobile (1) accepts phones (4) and tablets (5),
+// Phone accepts the generic Mobile, Connected (6) accepts TV (3) and
+// set-top boxes (7). Use it wherever a device type is compared without the
+// filter, such as per-target prices and filter groups.
+func DeviceTypeCovers(target, actual uint64) bool {
+	if target == actual {
+		return true
+	}
+	for _, eq := range deviceTypeEquivalents[target] {
+		if eq == actual {
+			return true
+		}
+	}
+	return false
+}
+
+// DeviceTypesCovering returns the targeted device types, other than actual
+// itself, that accept a request of type actual (see [DeviceTypeCovers]).
+// The slice is shared and must not be changed.
+func DeviceTypesCovering(actual uint64) []uint64 {
+	return deviceTypesCovering[actual]
 }
 
 // expandDeviceTypes returns a deduplicated copy of arr with the equivalent

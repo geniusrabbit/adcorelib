@@ -20,7 +20,7 @@ func applyUARules(d *detected, ua string) {
 	applyOSRules(d, ua)
 	applyBrowserRules(d, ua)
 	d.webView = d.webView || isWebViewUA(ua)
-	if d.deviceType == udetect.DeviceTypeMobile && isAndroidTabletUA(d.osName, ua) {
+	if d.deviceType == udetect.DeviceTypePhone && isAndroidTabletUA(d.osName, ua) {
 		d.deviceType = udetect.DeviceTypeTablet
 	}
 }
