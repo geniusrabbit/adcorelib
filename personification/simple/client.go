@@ -162,8 +162,8 @@ func (s *SimpleClient) Detect(ctx context.Context, req *udetect.Request) (*udete
 
 	// Catalog resolution, cheapest first: the detected name and the rule
 	// fallback name, then the fallback parser, then the catalog UA patterns.
-	osID, osVerID := cat.oss.resolveName(&d.osName, &d.osVersion, d.osFallback)
-	brID, brVerID := cat.browsers.resolveName(&d.brName, &d.brVersion, d.brFallback)
+	osID, osVerID := cat.oss.resolveName(&d.osName, &d.osVersion, d.osFallback, "")
+	brID, brVerID := cat.browsers.resolveName(&d.brName, &d.brVersion, d.brFallback, d.brFallbackVersion)
 	osStep, brStep := stepOf(osID, stepName), stepOf(brID, stepName)
 	if (osID == 0 || brID == 0) && parsers.fallback != nil && req.UA != "" && !bot {
 		fb := parsers.fallback.Parse(req.UA)
@@ -278,13 +278,19 @@ func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version
 }
 
 // resolveName finds the catalog family for a detected name: the name
-// itself, then the rule fallback name.
-func (idx catalogIndex) resolveName(name, version *string, fallback string) (rootID, versionID uint) {
+// itself, then the rule fallback name. fallbackVersion, when set, is the
+// version of the fallback family (it differs from the name's version for
+// in-app browsers mapped onto their engine).
+func (idx catalogIndex) resolveName(name, version *string, fallback, fallbackVersion string) (rootID, versionID uint) {
 	if rootID, versionID = idx.lookup(*name, *version); rootID != 0 {
 		return rootID, versionID
 	}
-	if rootID, versionID = idx.lookup(fallback, *version); rootID != 0 {
-		*name = fallback
+	fbVersion := *version
+	if fallbackVersion != "" {
+		fbVersion = fallbackVersion
+	}
+	if rootID, versionID = idx.lookup(fallback, fbVersion); rootID != 0 {
+		*name, *version = fallback, fbVersion
 		return rootID, versionID
 	}
 	return 0, 0

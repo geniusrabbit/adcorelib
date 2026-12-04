@@ -173,6 +173,7 @@ var browserNames = map[string]string{
 	"coccoc":                     "Coc Coc",
 	"android":                    "Android Browser",
 	"facebook messenger":         "Facebook",
+	"google":                     "Google App",
 }
 
 // osNames maps uap-core OS families onto the catalog names.
