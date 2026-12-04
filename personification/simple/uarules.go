@@ -91,6 +91,10 @@ type browserRule struct {
 	tokens  []string // any of them selects the rule
 	name    string   // catalog match_name_exp
 	version *regexp.Regexp
+	// fallback optionally picks the catalog family (and its version) used
+	// when the catalog has no row for name. Without it the name mileusna
+	// gave is the fallback, with the rule's version.
+	fallback func(d *detected, ua string) (name, version string)
 }
 
 func verRe(prefix string) *regexp.Regexp {
@@ -102,25 +106,28 @@ func verRe(prefix string) *regexp.Regexp {
 // WebView marker comes last. Names are catalog match_name_exp values; the
 // name mileusna gave is kept as the fallback.
 var browserRules = []browserRule{
-	{[]string{"Instagram "}, "Instagram", verRe(`Instagram `)},
-	{[]string{"FBAN/", "FBAV/", "FB_IAB"}, "Facebook", verRe(`FBAV/`)},
-	{[]string{"CriOS/"}, "Chrome iOS", verRe(`CriOS/`)},
-	{[]string{"FxiOS/"}, "Firefox iOS", verRe(`FxiOS/`)},
-	{[]string{"EdgiOS/", "EdgA/"}, "Edge", verRe(`Edg(?:iOS|A)/`)},
-	{[]string{"Opera Mini"}, "Opera Mini", verRe(`Opera Mini/`)},
-	{[]string{"OPiOS/"}, "Opera", verRe(`OPiOS/`)},
-	{[]string{"Brave/", "Brave "}, "Brave", verRe(`Brave/`)},
-	{[]string{"YaBrowser/", "YaSearchBrowser/"}, "Yandex Browser", verRe(`Ya(?:Search)?Browser/`)},
-	{[]string{"Ddg/", "DuckDuckGo/"}, "DuckDuckGo", verRe(`(?:Ddg|DuckDuckGo)/`)},
-	{[]string{"SamsungBrowser/"}, "Samsung Internet", verRe(`SamsungBrowser/`)},
-	{[]string{"UCBrowser/", "UCMobile/", "UCWEB"}, "UC Browser", verRe(`UC(?:Browser|Mobile)/`)},
-	{[]string{"MQQBrowser/", "QQBrowser/"}, "QQ Browser", verRe(`M?QQBrowser/`)},
-	{[]string{"HuaweiBrowser/"}, "Huawei Browser", verRe(`HuaweiBrowser/`)},
-	{[]string{"MiuiBrowser/"}, "MIUI Browser", verRe(`MiuiBrowser/`)},
-	{[]string{"Whale/"}, "Whale", verRe(`Whale/`)},
-	{[]string{"coc_coc_browser/"}, "Coc Coc", verRe(`coc_coc_browser/`)},
-	{[]string{"Silk/"}, "Amazon Silk", verRe(`Silk/`)},
-	{[]string{"; wv)"}, "Android WebView", verRe(`Chrome/`)},
+	{[]string{"Instagram "}, "Instagram", verRe(`Instagram `), nil},
+	{[]string{"FBAN/", "FBAV/", "FB_IAB"}, "Facebook", verRe(`FBAV/`), nil},
+	// Google App build numbers ("448.4.1021463781") overflow a version part:
+	// keep major.minor.
+	{[]string{"GSA/"}, "Google App", regexp.MustCompile(`GSA/(\d+(?:\.\d+)?)`), googleAppFallback},
+	{[]string{"CriOS/"}, "Chrome iOS", verRe(`CriOS/`), nil},
+	{[]string{"FxiOS/"}, "Firefox iOS", verRe(`FxiOS/`), nil},
+	{[]string{"EdgiOS/", "EdgA/"}, "Edge", verRe(`Edg(?:iOS|A)/`), nil},
+	{[]string{"Opera Mini"}, "Opera Mini", verRe(`Opera Mini/`), nil},
+	{[]string{"OPiOS/"}, "Opera", verRe(`OPiOS/`), nil},
+	{[]string{"Brave/", "Brave "}, "Brave", verRe(`Brave/`), nil},
+	{[]string{"YaBrowser/", "YaSearchBrowser/"}, "Yandex Browser", verRe(`Ya(?:Search)?Browser/`), nil},
+	{[]string{"Ddg/", "DuckDuckGo/"}, "DuckDuckGo", verRe(`(?:Ddg|DuckDuckGo)/`), nil},
+	{[]string{"SamsungBrowser/"}, "Samsung Internet", verRe(`SamsungBrowser/`), nil},
+	{[]string{"UCBrowser/", "UCMobile/", "UCWEB"}, "UC Browser", verRe(`UC(?:Browser|Mobile)/`), nil},
+	{[]string{"MQQBrowser/", "QQBrowser/"}, "QQ Browser", verRe(`M?QQBrowser/`), nil},
+	{[]string{"HuaweiBrowser/"}, "Huawei Browser", verRe(`HuaweiBrowser/`), nil},
+	{[]string{"MiuiBrowser/"}, "MIUI Browser", verRe(`MiuiBrowser/`), nil},
+	{[]string{"Whale/"}, "Whale", verRe(`Whale/`), nil},
+	{[]string{"coc_coc_browser/"}, "Coc Coc", verRe(`coc_coc_browser/`), nil},
+	{[]string{"Silk/"}, "Amazon Silk", verRe(`Silk/`), nil},
+	{[]string{"; wv)"}, "Android WebView", verRe(`Chrome/`), nil},
 }
 
 func (r *browserRule) match(ua string) bool {
@@ -142,6 +149,11 @@ func applyBrowserRules(d *detected, ua string) {
 		if m := r.version.FindStringSubmatch(ua); m != nil {
 			d.brVersion = m[1]
 		}
+		if r.fallback != nil {
+			if name, version := r.fallback(d, ua); name != "" {
+				d.brFallback, d.brFallbackVersion = name, version
+			}
+		}
 		return
 	}
 	// iOS Safari: mileusna calls it "Safari", the catalog has Mobile Safari.
@@ -151,11 +163,31 @@ func applyBrowserRules(d *detected, ua string) {
 	}
 }
 
+// googleAppFallback maps the Google app (GSA) onto the browser engine it
+// embeds when the catalog has no "Google App" family. On iOS it is a WebKit
+// view whose Safari version is the iOS version; the UA only carries the
+// WebKit build ("Safari/604.1"), so the OS version is used. On Android it is
+// a Chrome WebView.
+func googleAppFallback(d *detected, ua string) (name, version string) {
+	switch {
+	case isIOSDeviceUA(ua) || strings.EqualFold(d.osName, "iOS"):
+		return "Mobile Safari", d.osVersion
+	case strings.Contains(ua, "; wv)"):
+		if m := reChromeVersion.FindStringSubmatch(ua); m != nil {
+			return "Android WebView", m[1]
+		}
+		return "Android WebView", ""
+	}
+	return "", ""
+}
+
+var reChromeVersion = verRe(`Chrome/`)
+
 // setBrowser replaces the browser name and keeps the previous one as the
 // catalog fallback.
 func setBrowser(d *detected, name, version string) {
 	if d.brName != "" && !strings.EqualFold(d.brName, name) {
-		d.brFallback = d.brName
+		d.brFallback, d.brFallbackVersion = d.brName, ""
 	}
 	d.brName, d.brVersion = name, version
 }

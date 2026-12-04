@@ -18,9 +18,12 @@ type detected struct {
 	// what the parser said (Chrome), so a catalog without the specific row
 	// still resolves the family as before.
 	osFallback, brFallback string
-	deviceType             udetect.DeviceType
-	make, model            string
-	webView                bool
+	// brFallbackVersion is the version for brFallback when it differs from
+	// brVersion (Google App on iOS: the app version vs the Safari version).
+	brFallbackVersion string
+	deviceType        udetect.DeviceType
+	make, model       string
+	webView           bool
 }
 
 // applyClientHints overrides UA-derived values with Client Hints / OpenRTB sua.
