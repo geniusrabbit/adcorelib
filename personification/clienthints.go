@@ -9,8 +9,14 @@ import (
 
 // AcceptCHValue lists the User-Agent Client Hints the ad server asks browsers
 // for (Accept-CH response header). Low-entropy hints (Sec-CH-UA,
-// Sec-CH-UA-Mobile, Sec-CH-UA-Platform) are sent anyway; the others arrive on
-// later requests from browsers that honour Accept-CH for this origin.
+// Sec-CH-UA-Mobile, Sec-CH-UA-Platform) are sent anyway.
+//
+// Browsers honour Accept-CH only on top-level navigations to the ad server's
+// own origin. An ad request from a publisher page is a third-party
+// subresource: it gets the high-entropy hints only when the page delegates
+// them (Permissions-Policy or <meta http-equiv="Delegate-CH">), so the ad
+// client sends them in the query instead, see [ClientHintsFromRequest].
+// Critical-CH is not used for the same reason: it applies to navigations only.
 const AcceptCHValue = "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, " +
 	"Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Model"
 
@@ -30,13 +36,44 @@ const (
 // It returns nil when none is present.
 //
 // Only SSP endpoints, where the browser itself sends the request, read hints
-// from headers. DSP protocols carry them in the protocol: use
+// from headers; [Signature.Whois] uses [ClientHintsFromRequest], which adds
+// the ad client's query hints. DSP protocols carry them in the protocol: use
 // [ClientHintsFromQuery] or the OpenRTB device.sua mapping.
 func ClientHintsFromHeaders(h *fasthttp.RequestHeader) *udetect.ClientHints {
 	if h == nil {
 		return nil
 	}
 	return clientHintsFrom(func(header string) string { return string(h.Peek(header)) })
+}
+
+// ClientHintsFromRequest reads the Client Hints of an SSP request: the
+// Sec-CH-UA* headers the browser sent, and for every hint the headers lack,
+// the ch-ua* query parameters the ad client (adview) adds from
+// navigator.userAgentData.getHighEntropyValues().
+//
+// An ad request from a publisher page is a cross-origin subresource:
+// browsers send only Sec-CH-UA, -Mobile and -Platform to the ad server unless
+// the page delegates more (Permissions-Policy / Delegate-CH). The query
+// carries the OS version, the model and the full browser versions in the
+// meantime. A header always wins over the same hint in the query.
+//
+// It returns nil when neither has a hint.
+func ClientHintsFromRequest(req *fasthttp.Request) *udetect.ClientHints {
+	if req == nil {
+		return nil
+	}
+	args := req.URI().QueryArgs()
+	return clientHintsFrom(func(header string) string {
+		if v := strings.TrimSpace(string(req.Header.Peek(header))); v != "" {
+			return v
+		}
+		for _, key := range QueryClientHintKeys[header] {
+			if v := strings.TrimSpace(string(args.Peek(key))); v != "" {
+				return v
+			}
+		}
+		return ""
+	})
 }
 
 // QueryClientHintKeys maps each Client Hints header to the query parameter
