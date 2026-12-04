@@ -86,3 +86,58 @@ func TestIdentifyFromContext(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestClientHintsFromRequest(t *testing.T) {
+	var req fasthttp.Request
+	// What a browser sends to a third-party ad server by default
+	req.Header.Set("Sec-CH-UA", `"Chromium";v="131", "Microsoft Edge";v="131"`)
+	req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
+	req.Header.Set("Sec-CH-UA-Mobile", "?0")
+	// What adview adds from getHighEntropyValues
+	var args fasthttp.Args
+	args.Set("ch-ua-full-version-list", `"Chromium";v="131.0.6778.86", "Microsoft Edge";v="131.0.2903.70"`)
+	args.Set("ch-ua-platform-version", `"15.0.0"`)
+	args.Set("ch-ua-platform", `"Linux"`)
+	req.SetRequestURI("/b/zone?" + args.String())
+
+	ch := ClientHintsFromRequest(&req)
+	require.NotNil(t, ch)
+	require.Equal(t, "Windows", ch.Platform, "a header wins over the query")
+	require.Equal(t, "15.0.0", ch.PlatformVersion, "the query fills what the headers lack")
+	require.Equal(t, boolPtr(false), ch.Mobile)
+	require.Equal(t, []udetect.BrandVersion{
+		{Brand: "Chromium", Version: "131.0.6778.86"},
+		{Brand: "Microsoft Edge", Version: "131.0.2903.70"},
+	}, ch.Brands, "the full version list from the query beats the major-only Sec-CH-UA header")
+
+	// Headers only, as before
+	var plain fasthttp.Request
+	plain.Header.Set("Sec-CH-UA-Platform", `"macOS"`)
+	plain.SetRequestURI("/b/zone")
+	require.Equal(t, "macOS", ClientHintsFromRequest(&plain).Platform)
+
+	var none fasthttp.Request
+	none.SetRequestURI("/b/zone?w=100")
+	require.Nil(t, ClientHintsFromRequest(&none))
+	require.Nil(t, ClientHintsFromRequest(nil))
+}
+
+func TestWhoisUsesQueryHints(t *testing.T) {
+	var rctx fasthttp.RequestCtx
+	rctx.Request.Header.SetUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	rctx.Request.SetRequestURI("/b/zone?ch-ua-platform=%22Windows%22&ch-ua-platform-version=%2215.0.0%22")
+	var got *udetect.Request
+	sign := &Signature{Detector: clientFunc(func(req *udetect.Request) { got = req })}
+	_, err := sign.Whois(context.Background(), &rctx)
+	require.NoError(t, err)
+	require.NotNil(t, got.ClientHints)
+	require.Equal(t, "15.0.0", got.ClientHints.PlatformVersion)
+}
+
+// clientFunc is a detector that records the request.
+type clientFunc func(req *udetect.Request)
+
+func (f clientFunc) Detect(_ context.Context, req *udetect.Request) (*udetect.Response, error) {
+	f(req)
+	return &udetect.Response{}, nil
+}

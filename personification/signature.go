@@ -78,7 +78,7 @@ func (sign *Signature) Whois(ctx context.Context, req *fasthttp.RequestCtx) (Per
 		Width:           0,
 		Height:          0,
 		Extensions:      nil,
-		ClientHints:     ClientHintsFromHeaders(&req.Request.Header),
+		ClientHints:     ClientHintsFromRequest(&req.Request),
 	}
 
 	// Ask the browser for high-entropy client hints on later requests.
