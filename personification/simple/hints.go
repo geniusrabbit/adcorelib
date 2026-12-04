@@ -204,11 +204,3 @@ func brandCandidates(brands []udetect.BrandVersion) []udetect.BrandVersion {
 	}
 	return append(vendor, generic...)
 }
-
-// uaModel drops the placeholder model of Chrome's reduced UA ("Android 10; K").
-func uaModel(m string) string {
-	if m == "K" {
-		return ""
-	}
-	return m
-}
