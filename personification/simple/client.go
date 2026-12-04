@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 
 	"github.com/google/uuid"
-	useragent "github.com/mileusna/useragent"
 
 	"github.com/geniusrabbit/adcorelib/admodels/types"
+	"github.com/geniusrabbit/adcorelib/personification/uaparse"
 	"github.com/geniusrabbit/udetect"
 )
 
@@ -32,12 +32,43 @@ type Item struct {
 	UAPattern *regexp.Regexp
 }
 
-// SimpleClient represents a simple implementation of the Client interface
-// that uses the mileusna/useragent package for user-agent parsing.
+// SimpleClient represents a simple implementation of the Client interface.
+// The User-Agent is parsed by a [uaparse.Parser] ([uaparse.Mileusna] unless
+// [SimpleClient.SetUAParsers] sets another), with an optional fallback parser
+// for UAs whose family the primary one did not resolve to the catalog.
 // The catalog can be replaced at runtime with [SimpleClient.SetCatalog]
 // and [SimpleClient.SetDevices]; requests in flight keep the old one.
 type SimpleClient struct {
-	cat atomic.Pointer[catalog]
+	cat     atomic.Pointer[catalog]
+	parsers atomic.Pointer[uaParsers]
+	metrics atomic.Pointer[detectMetrics]
+}
+
+// uaParsers is the parser pair of a client. fallback may be nil.
+type uaParsers struct {
+	primary, fallback uaparse.Parser
+}
+
+var defaultParsers = uaParsers{primary: uaparse.Mileusna{}}
+
+// SetUAParsers sets the primary User-Agent parser and an optional fallback.
+// A nil primary keeps [uaparse.Mileusna]. The fallback runs only when the
+// catalog has no family for the browser or OS that the primary parser, the
+// UA rules and the rule fallback names gave, before the catalog
+// match_ua_exp patterns. It is skipped for bots and empty UAs, so an
+// expensive parser (uaparse/uap) runs on few requests.
+func (s *SimpleClient) SetUAParsers(primary, fallback uaparse.Parser) {
+	if primary == nil {
+		primary = uaparse.Mileusna{}
+	}
+	s.parsers.Store(&uaParsers{primary: primary, fallback: fallback})
+}
+
+func (s *SimpleClient) uaParsers() *uaParsers {
+	if p := s.parsers.Load(); p != nil {
+		return p
+	}
+	return &defaultParsers
 }
 
 // catalog is one immutable snapshot of the lookup data.
@@ -113,27 +144,63 @@ func (s *SimpleClient) Detect(ctx context.Context, req *udetect.Request) (*udete
 	if isEmpty(req.SessID) {
 		req.SessID = uuid.New()
 	}
-	ua := useragent.Parse(req.UA)
+	parsers := s.uaParsers()
+	ua := parsers.primary.Parse(req.UA)
 	d := detected{
-		osName:     ua.OS,
+		osName:     ua.OSName,
 		osVersion:  ua.OSVersion,
-		brName:     ua.Name,
-		brVersion:  ua.Version,
-		deviceType: deviceType(&ua),
-		model:      uaModel(ua.Device),
+		brName:     ua.BrowserName,
+		brVersion:  ua.BrowserVersion,
+		deviceType: ua.DeviceType,
+		make:       ua.Make,
+		model:      ua.Model,
 	}
+	bot := ua.Bot || isBotUA(req.UA)
 	applyUARules(&d, req.UA)
 	applyClientHints(&d, req.ClientHints)
 	cat := s.snapshot()
-	osID, osVerID := cat.oss.resolve(&d.osName, &d.osVersion, d.osFallback, req.UA)
-	brID, brVerID := cat.browsers.resolve(&d.brName, &d.brVersion, d.brFallback, req.UA)
+
+	// Catalog resolution, cheapest first: the detected name and the rule
+	// fallback name, then the fallback parser, then the catalog UA patterns.
+	osID, osVerID := cat.oss.resolveName(&d.osName, &d.osVersion, d.osFallback)
+	brID, brVerID := cat.browsers.resolveName(&d.brName, &d.brVersion, d.brFallback)
+	osStep, brStep := stepOf(osID, stepName), stepOf(brID, stepName)
+	if (osID == 0 || brID == 0) && parsers.fallback != nil && req.UA != "" && !bot {
+		fb := parsers.fallback.Parse(req.UA)
+		bot = fb.Bot
+		if osID == 0 {
+			if osID, osVerID = cat.oss.lookup(fb.OSName, fb.OSVersion); osID != 0 {
+				d.osName, d.osVersion, osStep = fb.OSName, fb.OSVersion, stepFallbackParser
+			}
+		}
+		if brID == 0 {
+			if brID, brVerID = cat.browsers.lookup(fb.BrowserName, fb.BrowserVersion); brID != 0 {
+				d.brName, d.brVersion, brStep = fb.BrowserName, fb.BrowserVersion, stepFallbackParser
+			}
+		}
+		if d.make == "" && d.model == "" {
+			d.make, d.model = fb.Make, fb.Model
+		}
+		if d.deviceType == udetect.DeviceTypeUnknown {
+			d.deviceType = fb.DeviceType
+		}
+	}
+	if osID == 0 {
+		osID, osVerID = cat.oss.resolvePattern(&d.osName, &d.osVersion, req.UA)
+		osStep = stepOf(osID, stepPattern)
+	}
+	if brID == 0 {
+		brID, brVerID = cat.browsers.resolvePattern(&d.brName, &d.brVersion, req.UA)
+		brStep = stepOf(brID, stepPattern)
+	}
 	if req.ClientHints != nil {
 		if name, ver, id, verID, generic, ok := cat.browserFromHints(req.ClientHints.Brands); ok && (!generic || brID == 0) {
 			// A bare "Chromium" brand only fills a gap: the UA result is
 			// more specific for forks that do not send their own brand.
-			d.brName, d.brVersion, brID, brVerID = name, ver, id, verID
+			d.brName, d.brVersion, brID, brVerID, brStep = name, ver, id, verID, stepHints
 		}
 	}
+	s.observe(osStep, brStep)
 	var deviceID, seriesID uint
 	if dm := cat.devices.Detect(d.make, d.model); dm.model != nil || dm.maker != nil {
 		if dm.model != nil {
@@ -173,7 +240,7 @@ func (s *SimpleClient) Detect(ctx context.Context, req *udetect.Request) (*udete
 				PrivateBrowsing: req.PrivateBrowsing,
 				Extensions:      req.Extensions,
 				IsWebView:       b2i[int8](d.webView),
-				IsRobot:         b2i[int8](ua.Bot || ua.Name == "curl" || ua.Name == useragent.HeadlessChrome || isBotUA(req.UA)),
+				IsRobot:         b2i[int8](bot),
 				Languages:       req.Languages,
 				PrimaryLanguage: req.PrimaryLanguage,
 				JS:              req.JS,
@@ -210,11 +277,9 @@ func (c *catalog) browserFromHints(brands []udetect.BrandVersion) (name, version
 	return "", "", 0, 0, false, false
 }
 
-// resolve finds the catalog family for a detected name: the name itself,
-// then the rule fallback, then the match_ua_exp patterns. A pattern match
-// takes the version that follows the matched token in the UA (the parser
-// version belongs to another family) and renames the result to the catalog name.
-func (idx catalogIndex) resolve(name, version *string, fallback, ua string) (rootID, versionID uint) {
+// resolveName finds the catalog family for a detected name: the name
+// itself, then the rule fallback name.
+func (idx catalogIndex) resolveName(name, version *string, fallback string) (rootID, versionID uint) {
 	if rootID, versionID = idx.lookup(*name, *version); rootID != 0 {
 		return rootID, versionID
 	}
@@ -222,6 +287,14 @@ func (idx catalogIndex) resolve(name, version *string, fallback, ua string) (roo
 		*name = fallback
 		return rootID, versionID
 	}
+	return 0, 0
+}
+
+// resolvePattern finds the family by the catalog match_ua_exp patterns. A
+// match takes the version that follows the matched token in the UA (the
+// parser version belongs to another family) and renames the result to the
+// catalog name.
+func (idx catalogIndex) resolvePattern(name, version *string, ua string) (rootID, versionID uint) {
 	item, ver := idx.matchUA(ua)
 	if item == nil {
 		return 0, 0
